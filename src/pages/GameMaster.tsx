@@ -62,18 +62,6 @@ export function GameMaster() {
     }
   }
 
-  useEffect(() => {
-    if (!id) return
-    Promise.all([fetchGame(id), fetchCategories(), fetchQuestions()])
-      .then(([g, cs, qs]) => {
-        setGame(g)
-        setCategories(cs)
-        setQuestions(qs)
-      })
-      .catch(() => setError('Spielabend konnte nicht geladen werden.'))
-    fetchPlayHistory().then(setHistory).catch(() => {})
-    fetchPlayers().then(setPlayers).catch(() => setPlayers(null))
-  }, [id])
 
   const audience = useMemo<Audience | undefined>(
     () => (game ? { playerIds: game.player_ids ?? [], history, game } : undefined),
@@ -103,7 +91,10 @@ export function GameMaster() {
       try {
         await updateGame(p.id, p.patch)
         flushing.current = false
-        if (pending.current === p) pending.current = null
+        if (pending.current === p) {
+          pending.current = null
+          forgetUnsaved(p.id)
+        }
         if (pending.current) return run(0)
         setSaveState('ok')
       } catch (e) {
@@ -123,15 +114,55 @@ export function GameMaster() {
   useEffect(() => {
     const onOnline = () => flush()
     window.addEventListener('online', onOnline)
-    return () => window.removeEventListener('online', onOnline)
+    // Schließen, solange noch nicht alles gespeichert ist: Browser fragt nach (wo unterstützt)
+    const onLeave = (e: BeforeUnloadEvent) => {
+      if (!pending.current) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onLeave)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('beforeunload', onLeave)
+    }
   }, [flush])
+
+  // Zwischengelagerten Stand nach dem Laden nachspeichern (siehe oben)
+  const loaded = !!game
+  useEffect(() => {
+    if (loaded) flush() // ohne Zwischenstand passiert nichts
+  }, [loaded, flush])
 
   async function save(patch: Partial<Game>) {
     if (!game) return
     setGame({ ...game, ...patch })
     pending.current = { id: game.id, patch: { ...(pending.current?.patch ?? {}), ...patch } }
+    keepUnsaved(game.id, pending.current.patch)
     await flush()
   }
+
+  useEffect(() => {
+    if (!id) return
+    // Veraltete Antworten (z. B. nach schnellem Seitenwechsel) nicht mehr übernehmen
+    let cancelled = false
+    Promise.all([fetchGame(id), fetchCategories(), fetchQuestions()])
+      .then(([g, cs, qs]) => {
+        if (cancelled) return
+        // Wurde die App geschlossen, bevor alles gespeichert war (z. B. Handy ohne Netz)?
+        // Dann gilt der zuletzt auf diesem Gerät getippte Stand – er wird gleich nachgespeichert.
+        const saved = pending.current?.id === g.id ? pending.current.patch : loadUnsaved(g.id)
+        if (saved) pending.current = { id: g.id, patch: saved }
+        setGame(saved ? { ...g, ...saved } : g)
+        setCategories(cs)
+        setQuestions(qs)
+      })
+      .catch(() => !cancelled && setError('Spielabend konnte nicht geladen werden.'))
+    fetchPlayHistory().then((h) => !cancelled && setHistory(h)).catch(() => {})
+    fetchPlayers().then((ps) => !cancelled && setPlayers(ps)).catch(() => !cancelled && setPlayers(null))
+    return () => {
+      cancelled = true
+    }
+  }, [id])
 
   // Wechselt die Ansicht (Aufdecken, neue Phase), wird ein vergrößertes Medium geschlossen
   const setState = (patch: Partial<GameState>) => {
@@ -158,6 +189,10 @@ export function GameMaster() {
   // Wer gewinnt, muss beim Showdown feststehen, bevor es weitergeht
   const handView = chips && hand ? viewHand(chips, hand, 3) : null
   const settled = !chips || !hand || !handView || pots(handView).length === 0 || !!settle(chips, hand, handView)
+  // Hat nach dieser Hand nur noch eine Person Chips, ist der Abend entschieden
+  const afterHand = chips && hand && handView ? (settle(chips, hand, handView)?.stacks ?? null) : null
+  const stillIn = afterHand ? chips!.seats.filter((id) => (afterHand[id] ?? 0) > 0) : []
+  const champion = afterHand && stillIn.length === 1 ? stillIn[0] : null
 
   /** Frage am TV stellen – mit Chips beginnt dabei die Hand (Blinds werden gesetzt). */
   function startQuestion(q: Question) {
@@ -333,6 +368,7 @@ export function GameMaster() {
           drawnId={s.questionId}
           onDraw={(questionId) => setState({ questionId })}
           onStart={startQuestion}
+          onEnd={() => setConfirmEnd(true)}
         />
       )}
 
@@ -344,6 +380,7 @@ export function GameMaster() {
           bigBlind={display.chips?.bigBlind ?? null}
           onPick={(categoryId) => setState({ categoryId })}
           onStart={startQuestion}
+          onEnd={() => setConfirmEnd(true)}
         />
       )}
 
@@ -528,9 +565,25 @@ export function GameMaster() {
           <p className="font-display text-5xl font-black text-gold-200 tabular-nums">{formatAnswer(question)}</p>
           <p className="max-w-[32ch] text-sm text-cream-300">Alle, die noch dabei sind, decken ihre Schätzung auf. Wer am nächsten dran ist, gewinnt den Pot.</p>
           {chips && hand && <WinnerPicker chips={chips} hand={hand} names={names} onChange={setHand} />}
-          <button type="button" className="btn btn-primary mt-4 w-full py-4 text-lg" disabled={!settled} onClick={nextRound}>
-            {levelUpNext ? 'Weiter: Blinds steigen' : toChoice} <Icon name="arrow" weight="bold" className="size-5" />
-          </button>
+          {champion ? (
+            <>
+              <div className="mt-2 flex w-full flex-col items-center gap-1 rounded-2xl bg-gold-400/12 px-4 py-4 ring-1 ring-gold-400/40">
+                <Icon name="crown" weight="fill" className="size-7 text-gold-300" />
+                <p className="font-display text-2xl font-extrabold text-cream-50">{names(champion)} hat alle Chips!</p>
+                <p className="text-sm text-cream-300">Alle anderen sind ausgeschieden – der Abend ist entschieden.</p>
+              </div>
+              <button type="button" className="btn btn-primary w-full py-4 text-lg" onClick={() => setConfirmEnd(true)}>
+                <Icon name="flag" weight="duotone" className="size-5" /> Abend beenden
+              </button>
+              <button type="button" className="btn btn-ghost min-h-11 w-full text-sm" onClick={nextRound}>
+                Trotzdem weiterspielen (z. B. mit Nachkauf)
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn btn-primary mt-4 w-full py-4 text-lg" disabled={!settled} onClick={nextRound}>
+              {levelUpNext ? 'Weiter: Blinds steigen' : toChoice} <Icon name="arrow" weight="bold" className="size-5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -568,7 +621,7 @@ export function GameMaster() {
           <p className="text-sm leading-relaxed text-cream-300">
             {tvOnline
               ? 'Der TV empfängt das Spiel. Einen anderen Bildschirm verbinden: dort die TV-Ansicht öffnen und den angezeigten Code hier eintippen.'
-              : 'Am Fernseher, Laptop oder Tablet die TV-Ansicht öffnen und den angezeigten Code hier eintippen. Ein neu geladener TV zeigt einen neuen Code.'}
+              : 'Am Fernseher, Laptop oder Tablet die TV-Ansicht öffnen und den angezeigten Code hier eintippen. Neu laden behält den Code – nur „Neuer Code“ am TV oder ein neuer Tab ändert ihn.'}
           </p>
           <p className="rounded-xl bg-felt-950/50 px-3 py-2 text-sm break-all text-cream-100">{`${location.origin}${location.pathname}#/tv`.replace(/^https?:\/\//, '')}</p>
           <RoomCodeForm
@@ -643,6 +696,34 @@ export function GameMaster() {
 }
 
 // ---------------------------------------------------------------------------
+
+// Noch nicht gespeicherte Änderungen auf dem Gerät zwischenlagern (überlebt Schließen der App)
+const UNSAVED_KEY = (gameId: string) => `schaetzpoker:ungespeichert:${gameId}`
+
+function keepUnsaved(gameId: string, patch: Partial<Game>) {
+  try {
+    localStorage.setItem(UNSAVED_KEY(gameId), JSON.stringify(patch))
+  } catch {
+    /* Speicher voll oder gesperrt – dann eben nur im Arbeitsspeicher */
+  }
+}
+
+function loadUnsaved(gameId: string): Partial<Game> | null {
+  try {
+    const raw = localStorage.getItem(UNSAVED_KEY(gameId))
+    return raw ? (JSON.parse(raw) as Partial<Game>) : null
+  } catch {
+    return null
+  }
+}
+
+function forgetUnsaved(gameId: string) {
+  try {
+    localStorage.removeItem(UNSAVED_KEY(gameId))
+  } catch {
+    /* egal */
+  }
+}
 
 /** Regeln in neuem Tab – die Spielleitung bleibt offen */
 function openRules() {
@@ -777,6 +858,7 @@ function CategoryStep({
   bigBlind,
   onPick,
   onStart,
+  onEnd,
 }: {
   categories: Category[]
   available: Question[]
@@ -784,6 +866,7 @@ function CategoryStep({
   bigBlind: string | null
   onPick: (id: string | null) => void
   onStart: (q: Question) => void
+  onEnd: () => void
 }) {
   const [selected, setSelected] = useState<string | null>(null)
   const withQuestions = categories
@@ -878,11 +961,14 @@ function CategoryStep({
 
   return (
     <div className="animate-enter flex flex-col gap-4">
+      {withQuestions.length === 0 ? (
+        <NoQuestionsLeft onEnd={onEnd} />
+      ) : (
+        <>
       <p className="flex items-center gap-2 text-cream-200">
         <Icon name="crown" weight="duotone" className="size-5 text-gold-300" />{' '}
         {bigBlind ? `${bigBlind} (Big Blind) wählt eine Kategorie` : 'Der Big Blind wählt eine Kategorie'}
       </p>
-      {withQuestions.length === 0 && <p className="text-gold-200">Keine spielbereiten Fragen mehr übrig.</p>}
       <ul className="grid grid-cols-2 gap-2.5">
         {withQuestions.map(({ c, qs }, i) => (
           <li key={c.id} className="animate-enter" style={{ animationDelay: `${Math.min(i * 40, 280)}ms` }}>
@@ -901,6 +987,22 @@ function CategoryStep({
         ))}
       </ul>
       <p className="text-xs text-cream-300">Die gewählte Kategorie wird am TV hervorgehoben.</p>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** Alle Fragen gespielt: direkt beenden können */
+function NoQuestionsLeft({ onEnd }: { onEnd: () => void }) {
+  return (
+    <div className="flex flex-col gap-3 rounded-2xl bg-gold-400/10 p-4 ring-1 ring-gold-400/30">
+      <p className="text-gold-100">
+        Keine spielbereiten Fragen mehr übrig, die für alle am Tisch neu sind.
+      </p>
+      <button type="button" className="btn btn-primary min-h-12" onClick={onEnd}>
+        <Icon name="flag" weight="duotone" className="size-5" /> Abend beenden
+      </button>
     </div>
   )
 }
@@ -922,12 +1024,14 @@ function RandomStep({
   drawnId,
   onDraw,
   onStart,
+  onEnd,
 }: {
   categories: Category[]
   available: Question[]
   drawnId: string | null
   onDraw: (id: string) => void
   onStart: (q: Question) => void
+  onEnd: () => void
 }) {
   const drawn = available.find((q) => q.id === drawnId) ?? null
 
@@ -945,7 +1049,7 @@ function RandomStep({
         <p className="flex items-center gap-2 text-cream-200">
           <Icon name="shuffle" weight="duotone" className="size-5 text-gold-300" /> Zufällige Frage
         </p>
-        <p className="text-gold-200">Keine spielbereiten Fragen mehr übrig.</p>
+        <NoQuestionsLeft onEnd={onEnd} />
       </div>
     )
   }

@@ -1,0 +1,26 @@
+name: Supabase wach halten
+
+# Kostenlose Supabase-Projekte schlafen nach ca. 7 Tagen ohne Nutzung ein.
+# Zweimal pro Woche eine kleine Leseanfrage – so ist die App am Spielabend sofort da.
+# Nutzt dieselben Repository-Variablen wie der Deploy (öffentlicher Schlüssel, keine Geheimnisse).
+# Hinweis: GitHub pausiert geplante Abläufe in Repositories, die 60 Tage keinen Commit hatten.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1,4'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Supabase anfragen
+        env:
+          URL: ${{ vars.VITE_SUPABASE_URL }}
+          KEY: ${{ vars.VITE_SUPABASE_KEY }}
+        run: |
+          status=$(curl -s -o /dev/null -w '%{http_code}' "$URL/rest/v1/categories?select=id&limit=1" -H "apikey: $KEY")
+          echo "Antwort: $status"
+          test "$status" = "200"

@@ -21,9 +21,26 @@ const STEPS: { label: string; icon: IconName }[] = [
 
 /** Präsentations-Bildschirm für Laptop/TV. Braucht kein Login. */
 export function Tv() {
-  // Bei jedem Laden der Seite ein neuer Code – danach einmal neu koppeln (QR-Code scannen)
-  const [code] = useState(newRoomCode)
+  // Der Code bleibt, solange dieser Tab offen ist: Neu laden verbindet wieder mit demselben Abend.
+  // Ein neuer Tab – oder „Neuer Code“ – beginnt eine neue Kopplung.
+  const [code, setCode] = useState(loadTvCode)
   const [display, setDisplay] = useState<DisplayState | null>(null)
+  const renewCode = () => {
+    setDisplay(null)
+    setCode(storeTvCode(newRoomCode()))
+  }
+
+  // Auf Tablets lädt ein Wisch nach unten die Seite neu – auf dem TV-Bildschirm unterbinden
+  useEffect(() => {
+    const html = document.documentElement
+    const before = html.style.overscrollBehavior
+    html.style.overscrollBehavior = 'none'
+    document.body.style.overscrollBehavior = 'none'
+    return () => {
+      html.style.overscrollBehavior = before
+      document.body.style.overscrollBehavior = ''
+    }
+  }, [])
   const [videos] = useState<VideoRegistry>(() => new Map())
 
   const onVideo = useCallback(
@@ -144,15 +161,69 @@ export function Tv() {
           <span className={`size-[0.55em] rounded-full ${connected ? 'bg-ok' : 'animate-pulse-dot bg-danger'}`} />
           {display ? `TV-Code ${code}` : connected ? 'bereit' : 'verbindet …'}
         </span>
-        <button
-          type="button"
-          onClick={toggleFullscreen}
-          className="pointer-events-auto flex items-center gap-1.5 rounded-lg px-2 py-1 transition-colors hover:bg-white/5 hover:text-cream-100"
-        >
-          <Icon name="fullscreen" className="size-[1.2em]" /> Vollbild (F)
-        </button>
+        <span className="flex items-center gap-[0.5vw]">
+          <NewCodeButton confirmFirst={!!display} onConfirm={renewCode} />
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="pointer-events-auto flex items-center gap-1.5 rounded-lg px-2 py-1 transition-colors hover:bg-white/5 hover:text-cream-100"
+          >
+            <Icon name="fullscreen" className="size-[1.2em]" /> Vollbild (F)
+          </button>
+        </span>
       </footer>
     </div>
+  )
+}
+
+const TV_CODE_KEY = 'schaetzpoker:tv-code'
+
+/** TV-Code dieses Tabs (überlebt Neuladen, nicht aber das Schließen des Tabs) */
+function loadTvCode(): string {
+  try {
+    const saved = sessionStorage.getItem(TV_CODE_KEY)
+    if (saved && /^[A-Z0-9]{6}$/.test(saved)) return saved
+  } catch {
+    /* ohne Speicher: jedes Mal ein neuer Code */
+  }
+  return storeTvCode(newRoomCode())
+}
+
+function storeTvCode(code: string): string {
+  try {
+    sessionStorage.setItem(TV_CODE_KEY, code)
+  } catch {
+    /* egal */
+  }
+  return code
+}
+
+/**
+ * „Neuer Code“: trennt die Spielleitung und zeigt einen frischen QR-Code.
+ * Läuft schon ein Abend, muss ein zweites Mal getippt werden (verhindert Versehen).
+ */
+function NewCodeButton({ confirmFirst, onConfirm }: { confirmFirst: boolean; onConfirm: () => void }) {
+  const [asking, setAsking] = useState(false)
+  useEffect(() => {
+    if (!asking) return
+    const t = window.setTimeout(() => setAsking(false), 4000)
+    return () => window.clearTimeout(t)
+  }, [asking])
+  return (
+    <button
+      type="button"
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={() => {
+        if (confirmFirst && !asking) return setAsking(true)
+        setAsking(false)
+        onConfirm()
+      }}
+      className={`pointer-events-auto flex items-center gap-1.5 rounded-lg px-2 py-1 transition-colors hover:bg-white/5 hover:text-cream-100 ${
+        asking ? 'bg-gold-300 text-felt-950 hover:bg-gold-200 hover:text-felt-950' : ''
+      }`}
+    >
+      <Icon name="restart" className="size-[1.2em]" /> {asking ? 'Spielleitung trennen? Nochmal tippen' : 'Neuer Code'}
+    </button>
   )
 }
 
@@ -778,6 +849,10 @@ function Ended({ d }: { d: DisplayState }) {
   const box = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   useFitZoom(box, content, `${n}`)
+  // Mit Chip-Ständen: wer am Ende die meisten Chips hat (nur bei eindeutigem Ergebnis)
+  const top = d.chips ? Math.max(...d.chips.seats.map((x) => x.stack)) : 0
+  const leaders = d.chips?.seats.filter((x) => x.stack === top && top > 0) ?? []
+  const winner = leaders.length === 1 ? leaders[0] : null
 
   return (
     <div ref={box} className="flex min-h-0 flex-1 flex-col justify-center">
@@ -789,6 +864,12 @@ function Ended({ d }: { d: DisplayState }) {
               Danke fürs <em className="font-normal text-gold-200 italic">Spielen!</em>
             </h1>
             <p className="mt-[1vh] text-[clamp(1rem,1.6vw,2rem)] text-cream-200">{d.gameName} in Zahlen</p>
+            {winner && (
+              <p className="animate-enter mt-[1.2vh] flex items-center gap-[0.4em] rounded-full bg-gold-300 px-[0.9em] py-[0.3em] text-[clamp(1rem,1.7vw,2.2rem)] font-bold text-felt-950 [animation-delay:400ms]">
+                <Icon name="crown" weight="fill" className="size-[1.1em]" />
+                {winner.name} gewinnt mit {formatChips(winner.stack)} Chips
+              </p>
+            )}
           </div>
         </div>
         <ul className="flex items-stretch justify-center gap-[2vw]">
