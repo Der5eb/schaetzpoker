@@ -30,14 +30,18 @@ export function Tv() {
     setCode(storeTvCode(newRoomCode()))
   }
 
-  // Auf Tablets lädt ein Wisch nach unten die Seite neu – auf dem TV-Bildschirm unterbinden
+  // Auf Tablets lädt ein Wisch nach unten die Seite neu – auf dem TV-Bildschirm unterbinden.
+  // Die Schrift-Mindestgrößen (in rem) sind für einen Fernseher quer durch den Raum gedacht:
+  // Auf kleinen Bildschirmen schrumpft die Basisgröße mit, ab ca. 1280 px Breite bleibt alles wie gehabt.
   useEffect(() => {
     const html = document.documentElement
-    const before = html.style.overscrollBehavior
+    const before = { overscroll: html.style.overscrollBehavior, fontSize: html.style.fontSize }
     html.style.overscrollBehavior = 'none'
     document.body.style.overscrollBehavior = 'none'
+    html.style.fontSize = 'clamp(11px, calc(9px + 0.55vw), 16px)'
     return () => {
-      html.style.overscrollBehavior = before
+      html.style.overscrollBehavior = before.overscroll
+      html.style.fontSize = before.fontSize
       document.body.style.overscrollBehavior = ''
     }
   }, [])
@@ -459,8 +463,18 @@ function TopBar({ d }: { d: DisplayState }) {
 // ---------------------------------------------------------------------------
 // Szenen
 
+/** Zentrierte Szene; passt sich bei Platzmangel (z. B. Handy hochkant) per Verkleinerung ein. */
 function Center({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`flex flex-1 flex-col items-center justify-center text-center ${className}`}>{children}</div>
+  const box = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  useFitZoom(box, content, '')
+  return (
+    <div ref={box} className="flex min-h-0 flex-1 flex-col justify-center">
+      <div ref={content} className={`flex flex-col items-center text-center ${className}`}>
+        {children}
+      </div>
+    </div>
+  )
 }
 
 function Wordmark({ className = '' }: { className?: string }) {
@@ -474,19 +488,19 @@ function Wordmark({ className = '' }: { className?: string }) {
 function Waiting({ code, pairUrl }: { code: string; pairUrl: string }) {
   return (
     <Center className="gap-[5vh]">
-      <div className="flex items-center gap-[1.5vw]">
-        <ChipMark className="size-[12vh] drop-shadow-[0_1vh_2vh_rgba(0,0,0,0.6)]" />
+      <div className="flex items-center gap-[1.5vw] max-sm:gap-[2.5vw]">
+        <ChipMark className="size-[12vh] drop-shadow-[0_1vh_2vh_rgba(0,0,0,0.6)] max-sm:size-[8vh]" />
         <Wordmark className="text-[clamp(3rem,7.5vw,9rem)]" />
       </div>
-      <div className="flex items-center gap-[4vw]">
+      <div className="flex items-center gap-[4vw] max-sm:flex-col max-sm:gap-[3.5vh]">
         <div
           className="playing-card animate-deal p-[2.2vh]"
           style={{ '--deal-x': '-20vw', '--deal-r': '-14deg', '--rest-r': '-3deg', animationDelay: '250ms' } as CSSProperties}
         >
-          <Qr value={pairUrl} className="size-[30vh] overflow-hidden rounded-[0.6vw] [&>svg]:size-full" />
+          <Qr value={pairUrl} className="size-[min(30vh,60vw)] overflow-hidden rounded-[0.6vw] [&>svg]:size-full" />
         </div>
-        <div className="flex flex-col items-start gap-[2vh] text-left">
-          <p className="max-w-[26vw] text-[clamp(1rem,1.5vw,2rem)] leading-snug text-cream-100">
+        <div className="flex flex-col items-start gap-[2vh] text-left max-sm:items-center max-sm:text-center">
+          <p className="max-w-[26vw] max-sm:max-w-[80vw] text-[clamp(1rem,1.5vw,2rem)] leading-snug text-cream-100">
             Spielleitung: QR-Code mit dem Handy scannen oder diesen Code eingeben
           </p>
           <p className="font-display text-[clamp(2.5rem,5.5vw,7rem)] leading-none font-extrabold tracking-[0.18em] text-gold-200">{code}</p>
@@ -512,11 +526,11 @@ function Lobby({ d }: { d: DisplayState }) {
           Start-Blinds <span className="font-display font-extrabold text-gold-200 tabular-nums">{formatBlinds(d.blinds)}</span>
         </p>
       </div>
-      <ol className="flex items-stretch justify-center gap-[2vw]" aria-label="So wird gespielt">
+      <ol className="flex items-stretch justify-center gap-[2vw] max-sm:flex-col max-sm:items-center max-sm:gap-[1.6vh]" aria-label="So wird gespielt">
         {RULES.map((r, i) => (
           <li
             key={r.title}
-            className="playing-card animate-deal flex w-[min(24vw,30rem)] flex-col gap-[1.2vh] px-[1.8vw] py-[2.6vh] text-left"
+            className="playing-card animate-deal flex w-[min(24vw,30rem)] flex-col gap-[1.2vh] px-[1.8vw] py-[2.6vh] text-left max-sm:w-[84vw] max-sm:px-[5vw] max-sm:py-[1.8vh]"
             style={
               {
                 '--deal-x': `${(1 - i) * 20}vw`,
@@ -676,7 +690,7 @@ function Round({ d, videos }: { d: DisplayState; videos: VideoRegistry }) {
                 }`}
               >
                 <Icon name={s.icon} weight="fill" className="size-[0.95em]" />
-                {s.label}
+                <span className={i === d.reveal ? '' : 'max-sm:sr-only'}>{s.label}</span>
               </li>
             ))}
           </ol>
@@ -712,12 +726,12 @@ function QuestionAndHints({ d, videos }: { d: DisplayState; videos: VideoRegistr
       </div>
 
       {hasHints && (
-        <div className="flex items-stretch justify-center gap-[2.5vw]">
+        <div className="flex items-stretch justify-center gap-[2.5vw] max-sm:flex-col max-sm:items-center max-sm:gap-[2vh]">
           {d.hints.map((h, i) => (
             <section
               key={i}
               data-zoom-layer
-              className="playing-card animate-deal flex w-[min(40vw,46rem)] flex-col gap-[1.6vh] px-[2.4vw] pt-[2.8vh] pb-[3vh]"
+              className="playing-card animate-deal flex w-[min(40vw,46rem)] flex-col gap-[1.6vh] px-[2.4vw] pt-[2.8vh] pb-[3vh] max-sm:w-[88vw] max-sm:px-[5vw] max-sm:pt-[1.8vh] max-sm:pb-[2vh]"
               style={
                 {
                   '--deal-x': i === 0 ? '30vw' : '10vw',
@@ -768,7 +782,7 @@ function Solution({ d, videos }: { d: DisplayState; videos: VideoRegistry }) {
       </div>
 
       {a.explanation.text && (
-        <p className="animate-enter max-w-[66vw] text-[clamp(1rem,1.65vw,2.2rem)] leading-relaxed text-cream-100 [animation-delay:1500ms]">
+        <p className="animate-enter max-w-[66vw] max-sm:max-w-[88vw] text-[clamp(1rem,1.65vw,2.2rem)] leading-relaxed text-cream-100 [animation-delay:1500ms]">
           {a.explanation.text}
         </p>
       )}
@@ -784,9 +798,9 @@ function BlindsUp({ d }: { d: DisplayState }) {
       <h1 className="font-display text-[clamp(2.5rem,6vw,7.5rem)] leading-none font-extrabold text-cream-50">
         Die Blinds <em className="font-normal text-gold-200 italic">steigen</em>
       </h1>
-      <div className="flex items-end gap-[4vw]">
-        <ChipStack className="h-[30vh] w-auto drop-shadow-[0_1vh_1.5vh_rgba(0,0,0,0.45)]" />
-        <div className="flex flex-col items-start gap-[1.5vh] pb-[2vh] font-display tabular-nums">
+      <div className="flex items-end gap-[4vw] max-sm:flex-col max-sm:items-center max-sm:gap-[2vh]">
+        <ChipStack className="h-[30vh] w-auto max-w-[80vw] drop-shadow-[0_1vh_1.5vh_rgba(0,0,0,0.45)] max-sm:h-auto max-sm:w-[70vw]" />
+        <div className="flex flex-col items-start gap-[1.5vh] pb-[2vh] font-display tabular-nums max-sm:items-center">
           {d.previousBlinds && (
             <span className="relative text-[clamp(1.4rem,3.2vw,4rem)] leading-none text-cream-400">
               {formatBlinds(d.previousBlinds)}
@@ -872,10 +886,10 @@ function Ended({ d }: { d: DisplayState }) {
             )}
           </div>
         </div>
-        <ul className="flex items-stretch justify-center gap-[2vw]">
+        <ul className="flex items-stretch justify-center gap-[2vw] max-sm:w-[92vw]">
           {stats.map((st, i) => (
-            <li key={st.label} className="flex min-w-[min(16vw,20rem)] flex-col items-center gap-[0.6vh] rounded-[1vw] bg-felt-950/50 px-[1.6vw] py-[2vh] ring-1 ring-white/[0.07] animate-enter" style={{ animationDelay: `${200 + i * 120}ms` }}>
-              <span className="font-display text-[clamp(1.6rem,3vw,4rem)] leading-none font-black text-cream-50 tabular-nums">{st.value}</span>
+            <li key={st.label} className="flex min-w-[min(16vw,20rem)] flex-col items-center gap-[0.6vh] rounded-[1vw] bg-felt-950/50 px-[1.6vw] py-[2vh] ring-1 ring-white/[0.07] animate-enter max-sm:min-w-0 max-sm:flex-auto max-sm:rounded-xl max-sm:px-[2.5vw]" style={{ animationDelay: `${200 + i * 120}ms` }}>
+              <span className="font-display text-[clamp(1.6rem,3vw,4rem)] leading-none font-black whitespace-nowrap text-cream-50 tabular-nums max-sm:text-[1.15rem]">{st.value}</span>
               <span className="text-[clamp(0.9rem,1.2vw,1.6rem)] text-cream-300">{st.label}</span>
             </li>
           ))}
@@ -928,7 +942,7 @@ function Ended({ d }: { d: DisplayState }) {
 function ChipBar({ c, phase }: { c: DisplayChips; phase: DisplayState['phase'] }) {
   const leader = phase === 'ended' ? Math.max(...c.seats.map((x) => x.stack)) : null
   return (
-    <div className="relative z-10 flex items-end justify-center gap-[1.2vw] px-[3vw] pb-[4.6vh] text-[clamp(0.85rem,1.3vw,1.8rem)]">
+    <div className="relative z-10 flex items-end justify-center gap-[1.2vw] px-[3vw] pb-[4.6vh] text-[clamp(0.85rem,1.3vw,1.8rem)] max-sm:flex-wrap max-sm:gap-x-[2vw] max-sm:gap-y-[2.6vh] max-sm:pt-[1.6vh]">
       {c.inHand && (
         <div className="flex flex-col items-center gap-[0.4vh] self-stretch justify-center rounded-[0.9vw] bg-gold-300 px-[1.3vw] py-[1vh] text-felt-950 shadow-[0_1vh_2.4vh_-1vh_rgb(0_0_0/0.8)]">
           <span className="text-[0.8em] font-semibold">Pot</span>
@@ -938,7 +952,7 @@ function ChipBar({ c, phase }: { c: DisplayChips; phase: DisplayState['phase'] }
       {c.seats.map((x) => (
         <div
           key={x.id}
-          className={`relative flex min-w-[min(10vw,12rem)] flex-col items-center gap-[0.35vh] rounded-[0.9vw] px-[1vw] pt-[1vh] pb-[0.9vh] ring-1 transition-[opacity,background-color,translate,box-shadow] duration-500 ${
+          className={`relative flex min-w-[min(10vw,12rem)] max-sm:min-w-[27vw] flex-col items-center gap-[0.35vh] rounded-[0.9vw] px-[1vw] pt-[1vh] pb-[0.9vh] ring-1 transition-[opacity,background-color,translate,box-shadow] duration-500 ${
             x.out ? 'bg-felt-950/30 opacity-40 ring-white/[0.04]' : x.folded ? 'bg-felt-950/40 opacity-50 ring-white/[0.05]' : 'bg-felt-950/65 ring-white/[0.08]'
           } ${(leader != null && x.stack === leader) || x.toAct ? 'ring-2 ring-gold-300' : ''} ${x.toAct ? '-translate-y-[0.6vh] shadow-[0_1.4vh_3vh_-1vh_rgb(209_164_70/0.45)]' : ''}`}
         >
@@ -959,7 +973,7 @@ function ChipBar({ c, phase }: { c: DisplayChips; phase: DisplayState['phase'] }
               D
             </span>
           )}
-          <span className="max-w-[12vw] truncate font-medium text-cream-200">{x.name}</span>
+          <span className="max-w-[12vw] max-sm:max-w-[25vw] truncate font-medium text-cream-200">{x.name}</span>
           {c.inHand && x.delta == null && !x.out ? (
             // Während der Frage: groß, was die Person im Pot hat – der Stand klein darunter
             <>
