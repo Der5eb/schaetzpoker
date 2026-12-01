@@ -7,7 +7,7 @@ import { Icon } from '../components/Icon'
 import { PlayerPicker } from '../components/PlayerPicker'
 import { QuestionModePicker } from '../components/QuestionModePicker'
 import { ActionBar, SectionTitle, Shell } from '../components/Shell'
-import { defaultLevels, validateLevels } from '../game/blinds'
+import { defaultLevels, formatBlinds, validateLevels } from '../game/blinds'
 import { loadStartChips, newChips, saveStartChips } from '../game/chips'
 import { availableQuestions } from '../game/display'
 import { newRoomCode, normalizeRoomCode } from '../game/room'
@@ -90,6 +90,7 @@ export function GameSetup() {
   }
 
   const chipsOn = trackChips && playerIds.length >= 2 && startChips > 0
+  const blindProblem = validateLevels(levels, perLevel)
 
   async function start() {
     setBusy(true)
@@ -149,8 +150,8 @@ export function GameSetup() {
         <section className="flex flex-col gap-3">
           <SectionTitle>TV verbinden</SectionTitle>
           <p className="text-sm leading-relaxed text-cream-300">
-            Am Fernseher <span className="font-medium text-cream-100">{tvUrl().replace(/^https?:\/\//, '')}</span> öffnen (im TV-Browser oder per Laptop/Chromecast)
-            und den QR-Code mit diesem Handy scannen – oder den Code hier eintippen. Geht auch später.
+            Am Fernseher <span className="font-medium text-cream-100">{tvUrl().replace(/^https?:\/\//, '')}</span> öffnen und den QR-Code scannen – oder den Code
+            hier eintippen. Geht auch später.
           </p>
           <div className="relative">
             <Icon name="tv" weight="duotone" className="pointer-events-none absolute top-1/2 left-4 size-6 -translate-y-1/2 text-gold-300" />
@@ -186,11 +187,23 @@ export function GameSetup() {
               </>
             )
           )}
-        </section>
-
-        <section className="flex flex-col gap-3">
-          <SectionTitle>Name des Abends</SectionTitle>
-          <input className="field" aria-label="Name des Abends" value={name} onChange={(e) => setName(e.target.value)} />
+          {stats && (
+            <p
+              className={`flex items-start gap-2.5 rounded-2xl px-4 py-3 text-sm ${
+                stats.questions < 10 ? 'bg-gold-400/10 text-gold-200' : 'bg-felt-950/40 text-cream-300'
+              }`}
+            >
+              <Icon name="cards" weight="duotone" className="mt-px size-5 shrink-0" />
+              <span>
+                {stats.questions} {stats.questions === 1 ? 'Frage' : 'Fragen'} in {stats.categories}{' '}
+                {stats.categories === 1 ? 'Kategorie' : 'Kategorien'}{' '}
+                {playerIds.length > 0
+                  ? `${stats.questions === 1 ? 'ist' : 'sind'} neu für ${playerIds.length === 1 ? 'diesen Spieler' : `alle ${playerIds.length}`}`
+                  : 'noch nie gespielt'}.
+                {stats.questions < 10 && ' Für einen Abend werden etwa 10 gebraucht.'}
+              </span>
+            </p>
+          )}
         </section>
 
         <section className="flex flex-col gap-3">
@@ -226,40 +239,41 @@ export function GameSetup() {
           )}
         </section>
 
-        <section className="flex flex-col gap-4">
-          <SectionTitle>Blinds</SectionTitle>
-          <BlindEditor
-            levels={levels}
-            perLevel={perLevel}
-            onChange={(l, p) => {
-              setLevels(l)
-              setPerLevel(p)
-            }}
-          />
-          {validateLevels(levels, perLevel) && (
-            <p role="alert" className="text-sm text-danger">
-              {validateLevels(levels, perLevel)}
-            </p>
-          )}
-        </section>
-
-        {stats && (
-          <p
-            className={`flex items-start gap-2.5 rounded-2xl px-4 py-3 text-sm ${
-              stats.questions < 10 ? 'bg-gold-400/10 text-gold-200' : 'bg-felt-950/40 text-cream-300'
-            }`}
-          >
-            <Icon name="cards" weight="duotone" className="mt-px size-5 shrink-0" />
-            <span>
-              {stats.questions} {stats.questions === 1 ? 'Frage' : 'Fragen'} in {stats.categories}{' '}
-              {stats.categories === 1 ? 'Kategorie' : 'Kategorien'}{' '}
-              {playerIds.length > 0
-                ? `${stats.questions === 1 ? 'ist' : 'sind'} neu für ${playerIds.length === 1 ? 'diesen Spieler' : `alle ${playerIds.length}`}`
-                : 'noch nie gespielt'}.
-              {stats.questions < 10 && ' Für einen Abend werden etwa 10 gebraucht.'}
+        {/* Selten geändert: zusammengefasst, bei Bedarf aufklappen */}
+        <details className="card group overflow-hidden" open={!!blindProblem}>
+          <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3.5 [&::-webkit-details-marker]:hidden">
+            <Icon name="stack" weight="duotone" className="size-5 shrink-0 text-gold-300" />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="font-medium text-cream-50">Name & Blinds</span>
+              <span className="truncate text-sm text-cream-300">{name.trim() || 'Spielabend'}</span>
+              <span className="truncate text-sm text-cream-300">
+                Blinds {levels[0] ? formatBlinds(levels[0]) : '–'}, steigen alle {perLevel} {perLevel === 1 ? 'Frage' : 'Fragen'}
+              </span>
             </span>
-          </p>
-        )}
+            <span className="shrink-0 text-sm font-semibold text-gold-200 group-open:hidden">Ändern</span>
+            <Icon name="down" className="hidden size-4 shrink-0 text-cream-400 group-open:block group-open:rotate-180" />
+          </summary>
+          <div className="flex flex-col gap-5 border-t border-white/[0.06] px-4 pt-4 pb-5">
+            <label className="flex flex-col gap-2">
+              <span className="label">Name des Abends</span>
+              <input className="field" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <BlindEditor
+              levels={levels}
+              perLevel={perLevel}
+              onChange={(l, p) => {
+                setLevels(l)
+                setPerLevel(p)
+              }}
+            />
+            {blindProblem && (
+              <p role="alert" className="text-sm text-danger">
+                {blindProblem}
+              </p>
+            )}
+          </div>
+        </details>
+
       </div>
 
       <ActionBar>
@@ -277,7 +291,7 @@ export function GameSetup() {
           <button
             type="button"
             className="btn btn-primary w-full py-3.5 text-base"
-            disabled={busy || !!validateLevels(levels, perLevel)}
+            disabled={busy || !!blindProblem}
             onClick={start}
           >
             <Icon name="chip" weight="duotone" className="size-5" /> Spielabend starten

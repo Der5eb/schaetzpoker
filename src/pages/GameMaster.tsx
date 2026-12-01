@@ -8,6 +8,7 @@ import { Icon, type IconName } from '../components/Icon'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { HoldButton } from '../components/HoldButton'
 import { ActionSheet } from '../components/ActionSheet'
+import { Sheet } from '../components/Sheet'
 import { Peek } from '../components/Peek'
 import { PlayerPicker } from '../components/PlayerPicker'
 import { QuestionModePicker } from '../components/QuestionModePicker'
@@ -41,6 +42,9 @@ export function GameMaster() {
   const [confirmEnd, setConfirmEnd] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [confirmDecided, setConfirmDecided] = useState(false)
+  const [confirmEarly, setConfirmEarly] = useState(false)
+  const [tvOpen, setTvOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   // Die Erklärung „Halten oder tippen“ nur zeigen, bis einmal ausgelöst wurde
   const [holdLearned, setHoldLearned] = useState(() => {
     try {
@@ -192,6 +196,14 @@ export function GameMaster() {
 
   const levelUpNext = (s.completed + 1) % Math.max(1, game.questions_per_level) === 0
 
+  // Mit Chip-Ständen: Wer in der laufenden Setzrunde noch dran ist (null = Runde fertig)
+  const waitingFor = s.phase === 'round' && chips && hand && !s.decided ? viewHand(chips, hand, s.reveal).next : null
+
+  /** Nächsten Teil aufdecken bzw. nach der Lösung die Runde beenden */
+  function advance() {
+    return s.reveal < 3 ? setState({ reveal: s.reveal + 1 }) : endRound()
+  }
+
   function nextRound() {
     const completed = s.completed + 1
     setState({
@@ -218,11 +230,14 @@ export function GameMaster() {
   return (
     <Frame>
       <header className="mb-5 flex flex-col gap-1">
-        <div className="flex items-center justify-between gap-3">
-          <p className="min-w-0 truncate text-xs font-medium text-cream-400">{game.name}</p>
-          <span
-            className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
-              tvOnline ? 'bg-ok/12 text-ok' : 'bg-danger/12 text-danger'
+        <div className="flex items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 truncate text-xs font-medium text-cream-400">{game.name}</p>
+          <button
+            type="button"
+            onClick={() => setTvOpen(true)}
+            aria-label={tvOnline ? 'TV verbunden – Verbindung ändern' : 'TV offline – TV verbinden'}
+            className={`flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+              tvOnline ? 'bg-ok/12 text-ok hover:bg-ok/20' : 'bg-danger/12 text-danger hover:bg-danger/20'
             }`}
           >
             <span className="relative flex size-2">
@@ -230,7 +245,18 @@ export function GameMaster() {
               <span className={`relative size-2 rounded-full ${tvOnline ? 'bg-ok' : 'bg-danger'}`} />
             </span>
             {tvOnline ? 'TV verbunden' : 'TV offline'}
-          </span>
+          </button>
+          {s.phase !== 'ended' && (
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Einstellungen"
+              title="Einstellungen"
+              className="grid size-9 shrink-0 place-items-center rounded-full border border-white/10 text-cream-200 transition-colors hover:border-gold-400/60 hover:text-cream-50"
+            >
+              <Icon name="settings" weight="bold" className="size-4" />
+            </button>
+          )}
         </div>
         <p className="flex items-center gap-x-2 text-[0.95rem] whitespace-nowrap text-cream-200">
           <span>
@@ -277,12 +303,26 @@ export function GameMaster() {
       )}
 
       {s.phase === 'lobby' && (
-        <div className="animate-enter flex flex-col items-center gap-5 py-10 text-center">
-          <ChipMark className="size-20 drop-shadow-[0_12px_20px_rgba(0,0,0,0.6)]" />
-          <p className="max-w-[30ch] text-cream-300">Der TV zeigt den Startbildschirm. Wenn alle am Tisch sitzen und die Chips verteilt sind:</p>
-          <button type="button" className="btn btn-primary w-full py-4 text-lg" onClick={() => setState({ phase: 'category' })}>
-            <Icon name="cards" weight="duotone" className="size-6" /> Spiel starten
-          </button>
+        <div className="animate-enter flex flex-col gap-5 pb-36">
+          {chips ? (
+            <>
+              <div className="flex flex-col gap-1">
+                <h2 className="font-display text-[1.75rem] leading-tight font-extrabold text-cream-50">Wer sitzt wo?</h2>
+                <p className="text-sm text-cream-300">Stimmt die Reihenfolge und sind die Chips verteilt? Dann kann es losgehen.</p>
+              </div>
+              <ChipSettings chips={chips} playerIds={game.player_ids ?? []} names={names} bigBlind={info.current.big} locked={false} onChange={setChips} />
+            </>
+          ) : (
+            <div className="flex flex-col items-center gap-5 py-8 text-center">
+              <ChipMark className="size-20 drop-shadow-[0_12px_20px_rgba(0,0,0,0.6)]" />
+              <p className="max-w-[30ch] text-cream-300">Der TV zeigt den Startbildschirm. Wenn alle am Tisch sitzen und die Chips verteilt sind, kann es losgehen.</p>
+            </div>
+          )}
+          <ActionBar>
+            <button type="button" className="btn btn-primary w-full py-4 text-lg" onClick={() => setState({ phase: 'category' })}>
+              <Icon name="cards" weight="duotone" className="size-6" /> Spiel starten
+            </button>
+          </ActionBar>
         </div>
       )}
 
@@ -336,9 +376,10 @@ export function GameMaster() {
           <div className="animate-enter flex flex-col gap-3 pb-40">
             <div className="flex items-center justify-between gap-3">
               <CategoryBadge category={categories.find((c) => c.id === question.category_id)} />
-              <span className="rounded-full bg-chip-red/90 px-2.5 py-1 text-xs font-semibold text-cream-50">
-                {s.decided ? 'Runde entschieden' : `Setzrunde ${Math.min(4, s.reveal + 1)}`}
-              </span>
+              {/* Mit Chip-Ständen steht die Setzrunde im Setz-Bereich */}
+              {!(chips && hand && !s.decided) && (
+                <span className="text-xs font-semibold text-cream-300">{s.decided ? 'Runde entschieden' : `Setzrunde ${Math.min(4, s.reveal + 1)}`}</span>
+              )}
             </div>
             <ol className="grid grid-cols-4 gap-1 rounded-xl bg-felt-950/50 p-1 ring-1 ring-white/[0.05]" aria-label="Fortschritt der Runde">
               {items.map((step, i) => (
@@ -388,36 +429,42 @@ export function GameMaster() {
             )}
 
             <ActionBar>
-              {!tvOnline && (
-                <p role="status" className="text-center text-xs font-medium text-danger">
-                  TV offline – er holt den Stand nach, sobald er verbunden ist
-                </p>
-              )}
               <div className="flex items-stretch gap-2">
                 <button
                   type="button"
                   className="btn btn-ghost w-14 shrink-0 p-0"
-                  aria-label="Weitere Aktionen"
+                  aria-label="Weitere Aktionen zu dieser Frage"
                   aria-haspopup="dialog"
                   onClick={() => setMoreOpen(true)}
                 >
                   <Icon name="more" weight="bold" className="size-6" />
                 </button>
-                <HoldButton
-                  className="btn btn-primary min-h-14 flex-1 py-2.5 text-lg"
-                  disabled={busy}
-                  hint={holdLearned ? '' : 'Halten · oder tippen und bestätigen'}
-                  confirmTitle={s.reveal < 3 ? `${NEXT_LABELS[s.reveal][0].toUpperCase()}${NEXT_LABELS[s.reveal].slice(1)} aufdecken?` : 'Runde beenden?'}
-                  confirmLabel={s.reveal < 3 ? 'Aufdecken' : 'Runde beenden'}
-                  confirmBody={s.reveal < 3 ? 'Der ganze Tisch sieht es sofort am TV.' : 'Danach folgt der Showdown am TV.'}
-                  onConfirm={() => {
-                    learnHold()
-                    return s.reveal < 3 ? setState({ reveal: s.reveal + 1 }) : endRound()
-                  }}
-                >
-                  <Icon name={s.reveal < 3 ? 'eye' : 'flag'} weight="duotone" className="size-6" />
-                  {s.reveal < 3 ? REVEAL_LABELS[s.reveal] : 'Runde beenden'}
-                </HoldButton>
+                {waitingFor ? (
+                  // Setzrunde läuft noch: Aufdecken bleibt möglich, tritt aber zurück und fragt immer nach
+                  <button type="button" className="btn btn-ghost min-h-14 flex-1 flex-col gap-0 py-2" disabled={busy} onClick={() => setConfirmEarly(true)}>
+                    <span className="flex items-center gap-2 text-base">
+                      <Icon name={s.reveal < 3 ? 'eye' : 'flag'} weight="duotone" className="size-5" />
+                      {s.reveal < 3 ? REVEAL_LABELS[s.reveal] : 'Runde beenden'}
+                    </span>
+                    <span className="text-xs font-medium text-cream-400">Setzrunde läuft noch</span>
+                  </button>
+                ) : (
+                  <HoldButton
+                    className="btn btn-primary min-h-14 flex-1 py-2.5 text-lg"
+                    disabled={busy}
+                    hint={holdLearned ? '' : 'Halten · oder tippen und bestätigen'}
+                    confirmTitle={s.reveal < 3 ? `${NEXT_LABELS[s.reveal][0].toUpperCase()}${NEXT_LABELS[s.reveal].slice(1)} aufdecken?` : 'Runde beenden?'}
+                    confirmLabel={s.reveal < 3 ? 'Aufdecken' : 'Runde beenden'}
+                    confirmBody={s.reveal < 3 ? 'Der ganze Tisch sieht es sofort am TV.' : 'Danach folgt der Showdown am TV.'}
+                    onConfirm={() => {
+                      learnHold()
+                      return advance()
+                    }}
+                  >
+                    <Icon name={s.reveal < 3 ? 'eye' : 'flag'} weight="duotone" className="size-6" />
+                    {s.reveal < 3 ? REVEAL_LABELS[s.reveal] : 'Runde beenden'}
+                  </HoldButton>
+                )}
               </div>
             </ActionBar>
 
@@ -428,11 +475,10 @@ export function GameMaster() {
                 ...(s.reveal > 0
                   ? [{ icon: 'eyeOff' as IconName, label: `${items[s.reveal].label} wieder verdecken`, onSelect: () => setState({ reveal: s.reveal - 1, decided: false }) }]
                   : [{ icon: 'shuffle' as IconName, label: random ? 'Andere Frage ziehen' : 'Andere Frage wählen', onSelect: () => setState({ phase: 'category', questionId: null }) }]),
-                ...(s.reveal < 3
+                // Mit Chip-Ständen erkennt die App das selbst und bietet „Lösung zeigen“ im Setz-Bereich an
+                ...(s.reveal < 3 && !chips
                   ? [{ icon: 'crown' as IconName, label: 'Nur 1 Spieler übrig – Lösung zeigen', onSelect: () => setConfirmDecided(true) }]
                   : []),
-                { icon: 'book' as IconName, label: 'Regeln nachlesen', onSelect: openRules },
-                { icon: 'flag' as IconName, label: 'Spielabend beenden', onSelect: () => setConfirmEnd(true) },
               ]}
             />
             <ConfirmDialog
@@ -446,6 +492,19 @@ export function GameMaster() {
               }}
             >
               Nur noch ein Spieler ist dabei – die übrigen Hinweise werden übersprungen.
+            </ConfirmDialog>
+            <ConfirmDialog
+              open={confirmEarly}
+              title={s.reveal < 3 ? `${NEXT_LABELS[s.reveal][0].toUpperCase()}${NEXT_LABELS[s.reveal].slice(1)} schon aufdecken?` : 'Runde schon beenden?'}
+              confirmLabel={s.reveal < 3 ? 'Trotzdem aufdecken' : 'Trotzdem beenden'}
+              onCancel={() => setConfirmEarly(false)}
+              onConfirm={() => {
+                setConfirmEarly(false)
+                advance()
+              }}
+            >
+              Die Setzrunde läuft noch – {waitingFor ? <b className="text-cream-50">{names(waitingFor)}</b> : 'jemand'} ist dran. Wer noch nicht
+              gesetzt hat, kann danach nicht mehr in dieser Runde setzen.
             </ConfirmDialog>
           </div>
         )
@@ -504,64 +563,81 @@ export function GameMaster() {
         Der TV zeigt danach den Abschluss mit dem Abend in Zahlen.
       </ConfirmDialog>
 
-      {s.phase !== 'round' && s.phase !== 'ended' && (
-        <div className={`mt-12 flex flex-col gap-2.5 ${s.phase === 'category' && (random || s.categoryId) ? 'pb-44' : ''}`}>
-          {players && (
-            <Collapsible title={game.player_ids?.length ? `Spieler (${game.player_ids.length})` : 'Spieler'} icon="users">
-              <div className="flex flex-col gap-3">
-                <p className="text-sm leading-relaxed text-cream-300">
-                  Jemand kommt dazu oder geht? Gilt ab der nächsten Frage – angeboten werden nur Fragen, die für alle am Tisch neu sind.
-                </p>
-                <PlayerPicker
-                  players={players}
-                  selected={(game.player_ids ?? []).filter((pid) => players.some((p) => p.id === pid))}
-                  onChange={(ids) => save({ player_ids: ids, state: { ...s, chips: chips && syncSeats(chips, ids) } })}
-                  onPlayersChange={setPlayers}
-                />
-              </div>
-            </Collapsible>
+      <Sheet open={tvOpen} onClose={() => setTvOpen(false)} title={tvOnline ? 'TV verbunden' : 'TV verbinden'}>
+        <div className="flex flex-col gap-4">
+          <p className="text-sm leading-relaxed text-cream-300">
+            {tvOnline
+              ? 'Der TV empfängt das Spiel. Einen anderen Bildschirm verbinden: dort die TV-Ansicht öffnen und den angezeigten Code hier eintippen.'
+              : 'Am Fernseher, Laptop oder Tablet die TV-Ansicht öffnen und den angezeigten Code hier eintippen. Ein neu geladener TV zeigt einen neuen Code.'}
+          </p>
+          <p className="rounded-xl bg-felt-950/50 px-3 py-2 text-sm break-all text-cream-100">{`${location.origin}${location.pathname}#/tv`.replace(/^https?:\/\//, '')}</p>
+          <RoomCodeForm
+            current={game.room_code}
+            onSave={(code) => {
+              save({ room_code: code })
+              setTvOpen(false)
+            }}
+          />
+        </div>
+      </Sheet>
+
+      <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Einstellungen">
+        <div className="flex flex-col gap-2.5">
+          {s.phase === 'round' ? (
+            <p className="rounded-xl bg-felt-950/50 px-4 py-3 text-sm leading-relaxed text-cream-300">
+              Spieler, Chips, Fragen-Modus und Blinds lassen sich zwischen zwei Fragen ändern.
+            </p>
+          ) : (
+            <>
+              {players && (
+                <Collapsible title={game.player_ids?.length ? `Spieler (${game.player_ids.length})` : 'Spieler'} icon="users">
+                  <div className="flex flex-col gap-3">
+                    <p className="text-sm leading-relaxed text-cream-300">Gilt ab der nächsten Frage – angeboten werden nur Fragen, die für alle am Tisch neu sind.</p>
+                    <PlayerPicker
+                      players={players}
+                      selected={(game.player_ids ?? []).filter((pid) => players.some((p) => p.id === pid))}
+                      onChange={(ids) => save({ player_ids: ids, state: { ...s, chips: chips && syncSeats(chips, ids) } })}
+                      onPlayersChange={setPlayers}
+                    />
+                  </div>
+                </Collapsible>
+              )}
+              {players && (
+                <Collapsible title={chips ? `Chip-Stände (${chips.seats.length})` : 'Chip-Stände mitführen'} icon="chip">
+                  <ChipSettings chips={chips} playerIds={game.player_ids ?? []} names={names} bigBlind={info.current.big} locked={!!hand} onChange={setChips} />
+                </Collapsible>
+              )}
+              <Collapsible title={random ? 'Fragen: zufällig' : 'Fragen: Big Blind wählt'} icon={random ? 'shuffle' : 'crown'}>
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm leading-relaxed text-cream-300">Gilt ab der nächsten Frage.</p>
+                  <QuestionModePicker
+                    value={s.questionMode}
+                    onChange={(questionMode) => questionMode !== s.questionMode && setState({ questionMode, categoryId: null, questionId: null })}
+                  />
+                </div>
+              </Collapsible>
+              <Collapsible title="Blinds anpassen" icon="stack">
+                <BlindSettings game={game} onApply={(levels, perLevel) => save({ blind_levels: levels, questions_per_level: perLevel })} />
+              </Collapsible>
+            </>
           )}
-          {players && (
-            <Collapsible
-              title={chips ? `Chip-Stände (${chips.seats.length})` : 'Chip-Stände mitführen'}
-              icon="chip"
-              defaultOpen={s.phase === 'lobby' && !!chips}
-            >
-              <ChipSettings
-                chips={chips}
-                playerIds={game.player_ids ?? []}
-                names={names}
-                bigBlind={info.current.big}
-                locked={!!hand}
-                onChange={setChips}
-              />
-            </Collapsible>
-          )}
-          <Collapsible title={random ? 'Fragen: zufällig' : 'Fragen: Big Blind wählt'} icon={random ? 'shuffle' : 'crown'}>
-            <div className="flex flex-col gap-3">
-              <p className="text-sm leading-relaxed text-cream-300">Gilt ab der nächsten Frage.</p>
-              <QuestionModePicker
-                value={s.questionMode}
-                onChange={(questionMode) => questionMode !== s.questionMode && setState({ questionMode, categoryId: null, questionId: null })}
-              />
-            </div>
-          </Collapsible>
-          <Collapsible title="Blinds anpassen" icon="stack">
-            <BlindSettings game={game} onApply={(levels, perLevel) => save({ blind_levels: levels, questions_per_level: perLevel })} />
-          </Collapsible>
-          <Collapsible title="TV neu verbinden" icon="tv">
-            <RoomCodeForm current={game.room_code} onSave={(code) => save({ room_code: code })} />
-          </Collapsible>
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             <button type="button" className="btn btn-ghost min-h-11 py-2.5 text-sm" onClick={openRules}>
               <Icon name="book" className="size-4" /> Regeln
             </button>
-            <button type="button" className="btn btn-danger min-h-11 py-2.5 text-sm" onClick={() => setConfirmEnd(true)}>
+            <button
+              type="button"
+              className="btn btn-danger min-h-11 py-2.5 text-sm"
+              onClick={() => {
+                setSettingsOpen(false)
+                setConfirmEnd(true)
+              }}
+            >
               <Icon name="flag" className="size-4" /> Spielabend beenden
             </button>
           </div>
         </div>
-      )}
+      </Sheet>
     </Frame>
   )
 }
@@ -719,7 +795,7 @@ function CategoryStep({
     const qs = entry?.qs ?? []
     const chosen = qs.find((q) => q.id === selected)
     return (
-      <div className="animate-enter flex flex-col gap-3">
+      <div className="animate-enter flex flex-col gap-3 pb-40">
         <button
           type="button"
           className="-ml-1 flex min-h-11 items-center gap-1 self-start rounded-lg px-1 text-sm text-cream-300 hover:text-cream-50"
@@ -876,7 +952,7 @@ function RandomStep({
   if (!drawn) return <p className="text-cream-300">Ziehe eine Frage …</p>
 
   return (
-    <div className="animate-enter flex flex-col gap-3">
+    <div className="animate-enter flex flex-col gap-3 pb-36">
       <p className="flex items-center gap-2 text-cream-200">
         <Icon name="shuffle" weight="duotone" className="size-5 text-gold-300" /> Zufällig gezogen
       </p>

@@ -460,8 +460,8 @@ export function ChipSettings({
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm leading-relaxed text-cream-300">
-        Sitzreihenfolge im Uhrzeigersinn – zum Umsortieren am Griff ziehen. Der Big Blind wandert nach jeder Frage einen Platz weiter.
-        {locked ? ' Stände lassen sich nach dem Showdown wieder ändern.' : ' Stände bei Bedarf hier korrigieren.'}
+        Im Uhrzeigersinn – zum Umsortieren am Griff ziehen. Der Big Blind wandert nach jeder Frage weiter.
+        {locked && ' Stände lassen sich nach dem Showdown wieder ändern.'}
       </p>
       <SeatList
         seats={chips.seats}
