@@ -21,6 +21,7 @@ import { fetchCategories, fetchGame, fetchPlayers, fetchPlayHistory, fetchQuesti
 import { formatAnswer, formatTime } from '../lib/format'
 import { mediaUrl } from '../lib/media'
 import type { BlindLevel, Category, Game, Media, Player, PlayRecord, Question } from '../lib/types'
+import { useWakeLock } from '../lib/wakeLock'
 import { youTubeThumbnail } from '../lib/youtube'
 
 const REVEAL_LABELS = ['Hinweis 1 aufdecken', 'Hinweis 2 aufdecken', 'Lösung aufdecken']
@@ -1055,24 +1056,4 @@ function VideoButton({ label, icon, onClick }: { label: string; icon: IconName; 
       <Icon name={icon} weight="fill" className="size-4" />
     </button>
   )
-}
-
-/** Handy-Bildschirm während des Spiels anlassen (wo unterstützt). */
-function useWakeLock() {
-  useEffect(() => {
-    let lock: WakeLockSentinel | null = null
-    const request = () => {
-      navigator.wakeLock
-        ?.request('screen')
-        .then((l) => (lock = l))
-        .catch(() => {})
-    }
-    request()
-    const onVisible = () => document.visibilityState === 'visible' && request()
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisible)
-      lock?.release().catch(() => {})
-    }
-  }, [])
 }

@@ -10,6 +10,7 @@ import { newRoomCode, useTvRoom } from '../game/room'
 import { formatChips } from '../game/chips'
 import type { DisplayChips, DisplayState, VideoCommand } from '../game/types'
 import { activateVideos, controlVideo, onSoundState, type VideoRegistry } from '../game/video'
+import { useWakeLock } from '../lib/wakeLock'
 
 const STEPS: { label: string; icon: IconName }[] = [
   { label: 'Frage', icon: 'cards' },
@@ -34,6 +35,9 @@ export function Tv() {
   )
 
   const { connected } = useTvRoom(code, setDisplay, onVideo)
+
+  // Tablet/Laptop als TV: Bildschirm soll während des Spiels nicht ausgehen
+  useWakeLock()
 
   // Browser spielen Videos mit Ton erst, wenn jemand einmal auf die Seite geklickt hat.
   // Bis dahin bittet der TV darum, sobald ein Video kommt; blockierte Videos laufen stumm
@@ -112,7 +116,7 @@ export function Tv() {
       {/* Abdunklung hinter einem vergrößerten Bild oder Video */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none fixed inset-0 z-40 bg-felt-950/80 backdrop-blur-md transition-opacity duration-500 ${
+        className={`pointer-events-none fixed inset-0 z-40 bg-felt-950/85 transition-opacity duration-500 ${
           focus ? 'opacity-100' : 'opacity-0'
         }`}
       />
@@ -232,7 +236,8 @@ function useMediaZoom(focus: string | null, sceneKey: string) {
     let undo: (() => void) | undefined
 
     // Erst zoomen, wenn die Szene fertig eingeblendet ist (sonst stimmen Position und Ebenen nicht)
-    afterSceneAnimations(figure).then(() => {
+    // und das Bild geladen ist – bei langsamem Netz hätte es sonst noch keine echte Größe
+    Promise.all([afterSceneAnimations(figure), imageReady(media)]).then(() => {
       if (!cancelled) undo = zoom(figure, media)
     })
 
@@ -243,8 +248,32 @@ function useMediaZoom(focus: string | null, sceneKey: string) {
   }, [focus, sceneKey])
 }
 
+/** Wartet, bis ein Bild fertig geladen (oder gescheitert) ist; Videos sofort. */
+function imageReady(el: HTMLElement): Promise<void> {
+  if (!(el instanceof HTMLImageElement) || el.complete) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      el.removeEventListener('load', done)
+      el.removeEventListener('error', done)
+      resolve()
+    }
+    el.addEventListener('load', done)
+    el.addEventListener('error', done)
+  })
+}
+
+/** Laufende Rück-Animationen je Medium – ein erneutes Vergrößern bricht sie ab. */
+const pendingReset = new WeakMap<HTMLElement, () => void>()
+
 /** Fliegt das Medium in die Bildmitte; gibt die Rückgängig-Funktion zurück. */
-function zoom(figure: HTMLElement, media: HTMLElement): () => void {
+function zoom(figure: HTMLElement, media: HTMLElement): (() => void) | undefined {
+  // Endet gerade noch das vorige Verkleinern, sofort fertig machen
+  pendingReset.get(media)?.()
+
+  const r = media.getBoundingClientRect()
+  // Ohne echtes Bild (fehlt oder lädt nicht) nicht zoomen – der Platzhalter würde riesig skaliert
+  if (r.width < 8 || r.height < 8 || (media instanceof HTMLImageElement && media.naturalWidth === 0)) return undefined
+
   const layer = figure.closest<HTMLElement>('[data-zoom-layer]')
   // Karte geradestellen: ohne eigene Drehung bildet sie keine eigene Ebene,
   // so liegt nur das Medium über der Abdunklung – nicht die ganze Karte
@@ -255,33 +284,35 @@ function zoom(figure: HTMLElement, media: HTMLElement): () => void {
   figure.style.position = 'relative'
   figure.style.zIndex = '50'
 
-  const r = media.getBoundingClientRect()
   const z = effectiveZoom(media) // eingepasste Szenen sind per zoom verkleinert
-  const scale = Math.min((window.innerWidth * 0.86) / r.width, (window.innerHeight * 0.78) / r.height)
+  // Höchstens 6-fach: sehr große Ebenen bringen Tablets und schwache Geräte ins Stocken
+  const scale = Math.min(6, (window.innerWidth * 0.86) / r.width, (window.innerHeight * 0.78) / r.height)
   const dx = (window.innerWidth / 2 - (r.left + r.width / 2)) / z
   const dy = (window.innerHeight / 2 - (r.top + r.height / 2) - window.innerHeight * 0.02) / z
 
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  media.style.transition = reduce ? 'none' : 'transform 0.75s var(--ease-out-expo), box-shadow 0.75s'
+  // Nur die Verschiebung animieren – ein mitanimierter Schatten müsste in jedem Bild neu gezeichnet werden
+  media.style.transition = reduce ? 'none' : 'transform 0.75s var(--ease-out-expo)'
   media.style.transformOrigin = 'center'
   media.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`
   media.style.boxShadow = '0 3vh 8vh -2vh rgb(0 0 0 / 0.8)'
 
   return () => {
-    media.style.transition = reduce ? 'none' : 'transform 0.45s var(--ease-out-quart), box-shadow 0.45s'
+    media.style.transition = reduce ? 'none' : 'transform 0.45s var(--ease-out-quart)'
     media.style.transform = ''
     media.style.boxShadow = ''
-    window.setTimeout(
-      () => {
-        figure.style.zIndex = ''
-        figure.style.position = ''
-        if (layer) {
-          layer.style.transition = 'transform 0.4s var(--ease-out-quart)'
-          layer.style.transform = ''
-        }
-      },
-      reduce ? 0 : 450,
-    )
+    const finish = () => {
+      window.clearTimeout(timer)
+      pendingReset.delete(media)
+      figure.style.zIndex = ''
+      figure.style.position = ''
+      if (layer) {
+        layer.style.transition = 'transform 0.4s var(--ease-out-quart)'
+        layer.style.transform = ''
+      }
+    }
+    const timer = window.setTimeout(finish, reduce ? 0 : 450)
+    pendingReset.set(media, finish)
   }
 }
 

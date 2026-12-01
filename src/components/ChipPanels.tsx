@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import {
   actionLabel,
   formatChips,
@@ -447,12 +447,12 @@ export function ChipSettings({
   const total = totalChips(chips)
   const expected = chips.start * chips.seats.length
 
-  function move(i: number, dir: -1 | 1) {
-    if (!chips) return
+  /** Platz `from` nach `to` verschieben; der nächste Big Blind bleibt dieselbe Person */
+  function move(from: number, to: number) {
+    if (!chips || from === to || to < 0 || to >= chips.seats.length) return
     const seats = [...chips.seats]
-    const j = i + dir
-    if (j < 0 || j >= seats.length) return
-    ;[seats[i], seats[j]] = [seats[j], seats[i]]
+    const [id] = seats.splice(from, 1)
+    seats.splice(to, 0, id)
     const nextBb = chips.seats[chips.bbSeat % seats.length]
     onChange({ ...chips, seats, bbSeat: seats.indexOf(nextBb) })
   }
@@ -460,13 +460,15 @@ export function ChipSettings({
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm leading-relaxed text-cream-300">
-        Sitzreihenfolge im Uhrzeigersinn – der Big Blind wandert nach jeder Frage einen Platz weiter.
+        Sitzreihenfolge im Uhrzeigersinn – zum Umsortieren am Griff ziehen. Der Big Blind wandert nach jeder Frage einen Platz weiter.
         {locked ? ' Stände lassen sich nach dem Showdown wieder ändern.' : ' Stände bei Bedarf hier korrigieren.'}
       </p>
-      <ol className="flex flex-col gap-1.5">
-        {chips.seats.map((id, i) => (
-          <li key={id} className="flex items-center gap-2 rounded-xl bg-white/[0.03] py-1 pr-1 pl-3">
-            <span className="w-5 text-xs text-cream-400 tabular-nums">{i + 1}.</span>
+      <SeatList
+        seats={chips.seats}
+        names={names}
+        onMove={move}
+        renderRow={(id) => (
+          <>
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               <span className="truncate font-medium text-cream-50">{names(id)}</span>
               {id === dealer && <DealerTag />}
@@ -478,23 +480,9 @@ export function ChipSettings({
               className={`w-24 py-1.5 text-base ${locked ? 'pointer-events-none opacity-50' : ''}`}
               onChange={(n) => !locked && onChange({ ...chips, stacks: { ...chips.stacks, [id]: n } })}
             />
-            <span className="flex">
-              <button type="button" className="btn-icon size-10 disabled:opacity-25" aria-label={`${names(id)} nach oben`} disabled={i === 0} onClick={() => move(i, -1)}>
-                <Icon name="up" className="size-4" />
-              </button>
-              <button
-                type="button"
-                className="btn-icon size-10 disabled:opacity-25"
-                aria-label={`${names(id)} nach unten`}
-                disabled={i === chips.seats.length - 1}
-                onClick={() => move(i, 1)}
-              >
-                <Icon name="down" className="size-4" />
-              </button>
-            </span>
-          </li>
-        ))}
-      </ol>
+          </>
+        )}
+      />
       {!locked && chips.seats.length > 1 && (
         <label className="flex items-center justify-between gap-3">
           <span className="label">Nächster Big Blind</span>
@@ -520,4 +508,112 @@ export function ChipSettings({
       </button>
     </div>
   )
+}
+
+/**
+ * Sitzplätze per Ziehen am Griff umsortieren (Maus und Touch).
+ * Mit der Tastatur: Griff fokussieren, Pfeil hoch/runter.
+ */
+function SeatList({
+  seats,
+  names,
+  onMove,
+  renderRow,
+}: {
+  seats: string[]
+  names: Names
+  onMove: (from: number, to: number) => void
+  renderRow: (id: string) => ReactNode
+}) {
+  const list = useRef<HTMLOListElement>(null)
+  const [drag, setDrag] = useState<{ from: number; to: number; dy: number; startY: number; centers: number[]; step: number } | null>(null)
+
+  function start(e: PointerEvent<HTMLButtonElement>, i: number) {
+    if (e.button !== 0 || !list.current) return
+    e.preventDefault()
+    // Finger/Maus dürfen den Griff verlassen, ohne dass das Ziehen abbricht
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      /* nicht unterstützt – Ziehen klappt trotzdem, solange der Zeiger auf dem Griff bleibt */
+    }
+    const rows = [...list.current.children].map((el) => el.getBoundingClientRect())
+    const centers = rows.map((r) => r.top + r.height / 2)
+    // Abstand von Zeile zu Zeile (Höhe + Lücke)
+    const step = rows.length > 1 ? rows[1].top - rows[0].top : rows[0].height
+    setDrag({ from: i, to: i, dy: 0, startY: e.clientY, centers, step })
+  }
+
+  function moveTo(e: PointerEvent<HTMLButtonElement>) {
+    if (!drag) return
+    const n = drag.centers.length
+    // Nicht über Anfang und Ende der Liste hinaus ziehen
+    const dy = Math.max(drag.centers[0] - drag.centers[drag.from], Math.min(drag.centers[n - 1] - drag.centers[drag.from], e.clientY - drag.startY))
+    const y = drag.centers[drag.from] + dy
+    let to = 0
+    drag.centers.forEach((c, k) => {
+      if (k !== drag.from && y > c) to++
+    })
+    setDrag({ ...drag, dy, to })
+  }
+
+  function end() {
+    if (!drag) return
+    setDrag(null)
+    onMove(drag.from, drag.to)
+  }
+
+  function shift(k: number): number {
+    if (!drag) return 0
+    if (k === drag.from) return drag.dy
+    if (drag.from < drag.to && k > drag.from && k <= drag.to) return -drag.step
+    if (drag.to < drag.from && k >= drag.to && k < drag.from) return drag.step
+    return 0
+  }
+
+  return (
+    <ol ref={list} className="flex flex-col gap-1.5">
+      {seats.map((id, i) => {
+        const dragging = drag?.from === i
+        return (
+          <li
+            key={id}
+            className={`relative flex items-center gap-2 rounded-xl py-1 pr-2 pl-0.5 ${
+              dragging ? 'z-10 bg-felt-700 shadow-[var(--shadow-lift)] ring-1 ring-gold-400/50' : `bg-white/[0.03] ${drag ? 'transition-transform duration-200 ease-out' : ''}`
+            }`}
+            style={{ transform: drag ? `translateY(${shift(i)}px)` : undefined }}
+          >
+            <button
+              type="button"
+              aria-label={`${names(id)} verschieben (Platz ${i + 1} von ${seats.length})`}
+              title="Ziehen zum Umsortieren"
+              className={`grid size-11 shrink-0 touch-none place-items-center rounded-lg text-cream-400 hover:text-cream-100 ${dragging ? 'cursor-grabbing text-gold-200' : 'cursor-grab'}`}
+              onPointerDown={(e) => start(e, i)}
+              onPointerMove={moveTo}
+              onPointerUp={end}
+              onPointerCancel={() => setDrag(null)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  onMove(i, i + (e.key === 'ArrowUp' ? -1 : 1))
+                }
+              }}
+            >
+              <Icon name="grip" weight="bold" className="size-5" />
+            </button>
+            <span className="w-5 text-xs text-cream-400 tabular-nums">{(drag ? displayIndex(i, drag.from, drag.to) : i) + 1}.</span>
+            {renderRow(id)}
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** Platznummer einer Zeile, während eine andere gezogen wird */
+function displayIndex(k: number, from: number, to: number): number {
+  if (k === from) return to
+  if (from < to && k > from && k <= to) return k - 1
+  if (to < from && k >= to && k < from) return k + 1
+  return k
 }
