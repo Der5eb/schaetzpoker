@@ -1,18 +1,32 @@
+import { lazy, Suspense } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { ChipMark } from './components/ChipMark'
 import { RequireAuth } from './components/RequireAuth'
 import { AuthProvider } from './lib/auth'
 import { supabase } from './lib/supabase'
-import { Categories } from './pages/Categories'
-import { GameMaster } from './pages/GameMaster'
-import { GameSetup } from './pages/GameSetup'
-import { Home } from './pages/Home'
-import { Library } from './pages/Library'
-import { Login } from './pages/Login'
-import { Password } from './pages/Password'
-import { QuestionEditor } from './pages/QuestionEditor'
-import { Rules } from './pages/Rules'
 import { SetupMissing } from './pages/SetupMissing'
-import { Tv } from './pages/Tv'
+
+// Jede Seite wird erst geladen, wenn sie gebraucht wird – so lädt z. B. der TV
+// nicht den Frage-Editor oder die Bibliothek mit.
+const Categories = lazy(() => import('./pages/Categories').then((m) => ({ default: m.Categories })))
+const GameMaster = lazy(() => import('./pages/GameMaster').then((m) => ({ default: m.GameMaster })))
+const GameSetup = lazy(() => import('./pages/GameSetup').then((m) => ({ default: m.GameSetup })))
+const Home = lazy(() => import('./pages/Home').then((m) => ({ default: m.Home })))
+const Library = lazy(() => import('./pages/Library').then((m) => ({ default: m.Library })))
+const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })))
+const Password = lazy(() => import('./pages/Password').then((m) => ({ default: m.Password })))
+const QuestionEditor = lazy(() => import('./pages/QuestionEditor').then((m) => ({ default: m.QuestionEditor })))
+const Rules = lazy(() => import('./pages/Rules').then((m) => ({ default: m.Rules })))
+const Tv = lazy(() => import('./pages/Tv').then((m) => ({ default: m.Tv })))
+
+/** Kurz sichtbar, während eine Seite nachlädt (meist nur beim allerersten Öffnen) */
+function PageLoading() {
+  return (
+    <div className="grid min-h-dvh place-items-center">
+      <ChipMark className="size-12 animate-spin [animation-duration:2.4s]" />
+    </div>
+  )
+}
 
 // HashRouter, damit Unterseiten auf GitHub Pages auch beim Neuladen funktionieren.
 export default function App() {
@@ -21,6 +35,7 @@ export default function App() {
   return (
     <AuthProvider>
       <HashRouter>
+        <Suspense fallback={<PageLoading />}>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
@@ -38,6 +53,7 @@ export default function App() {
           <Route path="/regeln" element={<Rules />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
       </HashRouter>
     </AuthProvider>
   )
