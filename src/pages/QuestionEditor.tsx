@@ -11,6 +11,7 @@ import {
   fetchCategories,
   fetchQuestion,
   forgetPlays,
+  isHeldBack,
   missingForReady,
   suggestMeta,
   toInput,
@@ -19,7 +20,7 @@ import {
 } from '../lib/data'
 import { fallbackTitle, formatAnswer, numberToInput, parseNumber } from '../lib/format'
 import { deleteMediaFiles } from '../lib/media'
-import type { Category, Media, Question } from '../lib/types'
+import type { Category, Media, Question, QuestionStatus } from '../lib/types'
 
 const DRAFT_KEY = 'schaetzpoker:entwurf'
 
@@ -48,8 +49,26 @@ function saveDraft(d: Draft | null) {
   }
 }
 
-export function QuestionEditor() {
-  const { id } = useParams()
+/** Bearbeiten im Seitenbereich der Bibliothek (Desktop) statt auf einer eigenen Seite */
+export interface EditorPanel {
+  id: string
+  /** Stand laut Übersicht – kann sich dort per Ziehen ändern */
+  status: QuestionStatus
+  onSaved: (q: Question, aiFailed: boolean) => void
+  onDeleted: (id: string) => void
+  /** Meldet, ob es ungespeicherte Änderungen gibt */
+  onDirty: (dirty: boolean) => void
+  onClose: () => void
+  /** Zur nächsten unfertigen Frage – fehlt, wenn es keine gibt */
+  onNext?: () => void
+}
+
+/** Inhalt einer Frage als Vergleichswert; Status und Zahl der Lösung werden getrennt verglichen */
+const contentOf = (q: QuestionInput) => JSON.stringify({ ...q, status: null, answer: null })
+
+export function QuestionEditor({ panel }: { panel?: EditorPanel }) {
+  const params = useParams()
+  const id = panel?.id ?? params.id
   const isNew = !id
   const navigate = useNavigate()
   const location = useLocation()
@@ -81,12 +100,37 @@ export function QuestionEditor() {
       .then((q) => {
         setOriginal(q)
         setForm(toInput(q))
-        setHoldBack(q.status === 'draft' && missingForReady(toInput(q)).length === 0)
+        setHoldBack(isHeldBack(q))
         setAnswerText(numberToInput(q.answer))
       })
       .catch(() => setError('Frage nicht gefunden.'))
       .finally(() => setLoading(false))
   }, [id, isNew])
+
+  // In der Übersicht zurückgehalten oder freigegeben, während die Frage hier offen ist
+  const panelStatus = panel?.status
+  const [seenStatus, setSeenStatus] = useState(panelStatus)
+  if (panelStatus !== seenStatus) {
+    setSeenStatus(panelStatus)
+    if (original && panelStatus && panelStatus !== original.status) {
+      const next = { ...original, status: panelStatus }
+      setOriginal(next)
+      setHoldBack(isHeldBack(next))
+    }
+  }
+
+  const dirty =
+    !!original &&
+    (contentOf(form) !== contentOf(toInput(original)) ||
+      answerText !== numberToInput(original.answer) ||
+      holdBack !== isHeldBack(original))
+  const onDirty = panel?.onDirty
+
+  useEffect(() => {
+    if (!onDirty) return
+    onDirty(dirty)
+    return () => onDirty(false)
+  }, [dirty, onDirty])
 
   // Neue Frage zwischenspeichern, damit unterwegs nichts verloren geht
   useEffect(() => {
@@ -179,6 +223,12 @@ export function QuestionEditor() {
       if (isNew) {
         saveDraft(null)
         navigate(`/frage/${saved.id}`, { replace: true, state: { saved: true, aiFailed } })
+      } else if (panel) {
+        setOriginal(saved)
+        setForm(toInput(saved))
+        setAnswerText(numberToInput(saved.answer))
+        setHoldBack(isHeldBack(saved))
+        panel.onSaved(saved, aiFailed)
       } else {
         // Bearbeiten ist damit erledigt – zurück zur Bibliothek, dort kurze Bestätigung
         navigate('/bibliothek', { state: { savedTitle: saved.title, savedReady: saved.status === 'ready', aiFailed } })
@@ -195,7 +245,8 @@ export function QuestionEditor() {
     if (!original || !window.confirm('Diese Frage endgültig löschen?')) return
     try {
       await deleteQuestion(original)
-      navigate('/bibliothek', { replace: true })
+      if (panel) panel.onDeleted(original.id)
+      else navigate('/bibliothek', { replace: true })
     } catch {
       setError('Löschen fehlgeschlagen.')
     }
@@ -204,6 +255,14 @@ export function QuestionEditor() {
   function startNew() {
     saveDraft(null)
     navigate('/erfassen')
+  }
+
+  if (panel && !original) {
+    return (
+      <PanelFrame title="Frage" onClose={panel.onClose}>
+        <p className={`p-5 ${error ? 'text-danger' : 'text-cream-400'}`}>{error ?? 'Lädt …'}</p>
+      </PanelFrame>
+    )
   }
 
   if (loading) {
@@ -216,8 +275,8 @@ export function QuestionEditor() {
 
   const category = categories.find((c) => c.id === form.category_id)
 
-  return (
-    <Shell title={isNew ? 'Neue Frage' : 'Frage bearbeiten'} back={isNew ? '/' : '/bibliothek'}>
+  const fields = (
+    <>
       {justSaved && original && (
         <div className="animate-focus-in mb-7 overflow-hidden rounded-2xl border border-gold-400/40 bg-[linear-gradient(135deg,rgb(209_164_70/0.18),rgb(209_164_70/0.04))] p-4 shadow-[var(--shadow-lift)]">
           <div className="flex items-start gap-3">
@@ -253,7 +312,7 @@ export function QuestionEditor() {
         </div>
       )}
 
-      <div className="flex flex-col pb-32">
+      <div className={`flex flex-col ${panel ? 'pb-4' : 'pb-32'}`}>
         <Step icon="cards" title="Frage">
           <textarea
             className="field text-[1.0625rem]"
@@ -394,20 +453,66 @@ export function QuestionEditor() {
           )}
         </div>
       </div>
+    </>
+  )
 
+  const saveButton = (
+    <button type="button" className={`btn btn-primary ${panel ? 'flex-1 py-3' : 'w-full py-3.5 text-base'}`} onClick={save} disabled={saving}>
+      {saving ? (
+        <>
+          <Icon name="chip" weight="duotone" className="size-5 animate-spin" /> Speichert …
+        </>
+      ) : (
+        'Speichern'
+      )}
+    </button>
+  )
+
+  if (panel) {
+    return (
+      <PanelFrame title={original?.title || 'Frage bearbeiten'} onClose={panel.onClose}>
+        {/* Während des Speicherns gesperrt, damit nichts Getipptes überschrieben wird */}
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5" inert={saving}>
+          {fields}
+        </div>
+        <footer className="flex shrink-0 flex-col gap-2 border-t border-white/[0.07] px-5 py-3.5">
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+          <div className="flex gap-2">
+            {saveButton}
+            {panel.onNext && (
+              <button type="button" className="btn btn-ghost py-3" onClick={panel.onNext} disabled={saving}>
+                Nächste unfertige <Icon name="arrow" className="size-4" />
+              </button>
+            )}
+          </div>
+        </footer>
+      </PanelFrame>
+    )
+  }
+
+  return (
+    <Shell title={isNew ? 'Neue Frage' : 'Frage bearbeiten'} back={isNew ? '/' : '/bibliothek'}>
+      {fields}
       <ActionBar>
         {error && <p className="text-sm text-danger">{error}</p>}
-        <button type="button" className="btn btn-primary w-full py-3.5 text-base" onClick={save} disabled={saving}>
-          {saving ? (
-            <>
-              <Icon name="chip" weight="duotone" className="size-5 animate-spin" /> Speichert …
-            </>
-          ) : (
-            'Speichern'
-          )}
-        </button>
+        {saveButton}
       </ActionBar>
     </Shell>
+  )
+}
+
+/** Rahmen des Seitenbereichs: Titelzeile mit Schließen, darunter der Inhalt */
+function PanelFrame({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-center gap-2 border-b border-white/[0.07] py-2.5 pr-2.5 pl-5">
+        <h2 className="min-w-0 flex-1 truncate font-display text-xl font-extrabold text-cream-50">{title}</h2>
+        <button type="button" aria-label="Schließen" title="Schließen" className="btn btn-icon hover:bg-white/5" onClick={onClose}>
+          <Icon name="x" className="size-5" />
+        </button>
+      </header>
+      {children}
+    </div>
   )
 }
 

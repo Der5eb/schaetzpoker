@@ -141,6 +141,11 @@ export function missingForReady(q: QuestionInput): string[] {
   return missing
 }
 
+/** Vollständig, aber bewusst zurückgehalten (erscheint nicht am Spielabend). */
+export function isHeldBack(q: Question): boolean {
+  return q.status === 'draft' && missingForReady(toInput(q)).length === 0
+}
+
 // ---------------------------------------------------------------------------
 // Spielabende
 // ---------------------------------------------------------------------------

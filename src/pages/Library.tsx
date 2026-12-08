@@ -1,14 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Board } from '../components/Board'
 import { CategoryBadge } from '../components/CategoryBadge'
 import { ChipMark } from '../components/ChipMark'
 import { ConfirmDialog } from '../components/ConfirmDialog'
-import { Icon, type IconName } from '../components/Icon'
+import { Icon } from '../components/Icon'
+import { Count, Progress, Tag } from '../components/QuestionBits'
 import { Fixed, Shell } from '../components/Shell'
 import { SwipeRow } from '../components/SwipeRow'
-import { deleteQuestion, ensureCategory, fetchCategories, fetchQuestions, missingForReady, suggestMeta, toInput, updateQuestion } from '../lib/data'
+import { toColumns } from '../lib/board'
+import { deleteQuestion, ensureCategory, fetchCategories, fetchQuestions, isHeldBack, missingForReady, suggestMeta, toInput, updateQuestion } from '../lib/data'
 import { fallbackTitle, formatAnswer } from '../lib/format'
 import type { Category, Question, QuestionStatus } from '../lib/types'
+import { useWide } from '../lib/useWide'
+
+// Nur am Desktop gebraucht (Bearbeiten neben den Spalten) – das Handy lädt ihn hier nicht mit
+const QuestionEditor = lazy(() => import('./QuestionEditor').then((m) => ({ default: m.QuestionEditor })))
 
 type StatusFilter = 'all' | 'draft' | 'open' | 'played'
 
@@ -64,6 +71,10 @@ export function Library() {
   const [status, setStatus] = useState<StatusFilter>(() => loadFilter().status)
   const [categoryFilter, setCategoryFilter] = useState<string>(() => loadFilter().category)
 
+  const wide = useWide()
+  // Am Desktop zeigen die Spalten den Status – der Filter gilt nur fürs Handy
+  const statusFilter = wide ? 'all' : status
+
   useEffect(() => {
     Promise.all([fetchQuestions(), fetchCategories()])
       .then(([qs, cs]) => {
@@ -86,28 +97,28 @@ export function Library() {
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase('de')
     return (questions ?? []).filter((q) => {
-      if (!matchesStatus(q, status)) return false
+      if (!matchesStatus(q, statusFilter)) return false
       if (categoryFilter === 'none' && q.category_id) return false
       if (categoryFilter !== 'all' && categoryFilter !== 'none' && q.category_id !== categoryFilter) return false
       if (term && !`${q.title} ${q.question}`.toLocaleLowerCase('de').includes(term)) return false
       return true
     })
-  }, [questions, status, categoryFilter, search])
+  }, [questions, statusFilter, categoryFilter, search])
 
   const counts = useMemo(() => {
     const m = new Map<string, number>()
     for (const q of questions ?? []) {
-      if (!matchesStatus(q, status)) continue
+      if (!matchesStatus(q, statusFilter)) continue
       const k = q.category_id ?? 'none'
       m.set(k, (m.get(k) ?? 0) + 1)
     }
     return m
-  }, [questions, status])
+  }, [questions, statusFilter])
 
   const total = [...counts.values()].reduce((a, b) => a + b, 0)
 
   // Vollständige Entwürfe (alles ausgefüllt, aber nicht spielbereit)
-  const completeDrafts = (questions ?? []).filter((q) => q.status === 'draft' && missingForReady(toInput(q)).length === 0)
+  const completeDrafts = (questions ?? []).filter(isHeldBack)
   const [releasing, setReleasing] = useState(false)
 
   async function releaseDrafts() {
@@ -158,6 +169,7 @@ export function Library() {
     setDeleting(null)
     try {
       await deleteQuestion(q)
+      if (q.id === selectedId) return questionDeleted(q.id)
       setQuestions((qs) => qs?.filter((x) => x.id !== q.id) ?? null)
       setToast({ text: 'Frage gelöscht' })
     } catch (e) {
@@ -165,6 +177,48 @@ export function Library() {
       setToast({ text: 'Löschen fehlgeschlagen.' })
     }
   }
+
+  // Bearbeiten neben den Spalten: Die offene Frage steht in der Adresse (?frage=…)
+  const [searchParams] = useSearchParams()
+  const selectedId = searchParams.get('frage')
+  const selected = questions?.find((q) => q.id === selectedId)
+  const unsaved = useRef(false)
+  const onDirty = useCallback((dirty: boolean) => {
+    unsaved.current = dirty
+  }, [])
+
+  // Nicht unbemerkt Änderungen verlieren – egal ob andere Frage, Link oder Zurück-Taste
+  const blocker = useBlocker(
+    ({ currentLocation: a, nextLocation: b }) => unsaved.current && (a.pathname !== b.pathname || a.search !== b.search),
+  )
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (unsaved.current) e.preventDefault()
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [])
+
+  function closePanel() {
+    navigate('/bibliothek', { replace: true })
+  }
+
+  function questionSaved(q: Question, aiFailed: boolean) {
+    setQuestions((qs) => qs?.map((x) => (x.id === q.id ? q : x)) ?? null)
+    // Die KI kann beim Speichern eine neue Kategorie angelegt haben
+    if (q.category_id && !byId.has(q.category_id)) fetchCategories().then(setCategories).catch(console.error)
+    setToast({ text: aiFailed ? 'Gespeichert – KI nicht erreichbar' : q.status === 'ready' ? 'Gespeichert · spielbereit' : 'Gespeichert' })
+  }
+
+  function questionDeleted(id: string) {
+    unsaved.current = false
+    setQuestions((qs) => qs?.filter((x) => x.id !== id) ?? null)
+    setToast({ text: 'Frage gelöscht' })
+    closePanel()
+  }
+
+  const unfinished = toColumns(filtered).work
+  const nextUnfinished = unfinished[(unfinished.findIndex((q) => q.id === selectedId) + 1) % unfinished.length] as Question | undefined
 
   // Fragen, bei denen die KI beim Speichern nicht erreichbar war
   const unsorted = (questions ?? []).filter((q) => !q.category_id && q.question.trim())
@@ -205,10 +259,16 @@ export function Library() {
     <Shell
       title="Bibliothek"
       back="/"
+      wide
       actions={
-        <Link to="/kategorien" className="btn btn-ghost btn-icon" aria-label="Kategorien verwalten" title="Kategorien verwalten">
-          <Icon name="tag" weight="duotone" className="size-5 text-gold-300" />
-        </Link>
+        <>
+          <Link to="/kategorien" className="btn btn-ghost btn-icon" aria-label="Kategorien verwalten" title="Kategorien verwalten">
+            <Icon name="tag" weight="duotone" className="size-5 text-gold-300" />
+          </Link>
+          <Link to="/erfassen" className="btn btn-primary hidden min-h-11 lg:inline-flex">
+            <Icon name="plus" weight="bold" className="size-4" /> Neue Frage
+          </Link>
+        </>
       }
     >
       {notice && (
@@ -227,53 +287,55 @@ export function Library() {
         </div>
       )}
 
-      <label className="relative mb-3 block">
-        <Icon name="search" className="pointer-events-none absolute top-1/2 left-3.5 size-[1.1rem] -translate-y-1/2 text-cream-400" />
-        <input
-          className="field pl-10"
-          type="search"
-          aria-label="Fragen durchsuchen"
-          placeholder="Suchen"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </label>
+      <div className="lg:mb-5 lg:flex lg:items-center lg:gap-4">
+        <label className="relative mb-3 block lg:mb-0 lg:w-72 lg:shrink-0">
+          <Icon name="search" className="pointer-events-none absolute top-1/2 left-3.5 size-[1.1rem] -translate-y-1/2 text-cream-400" />
+          <input
+            className="field pl-10"
+            type="search"
+            aria-label="Fragen durchsuchen"
+            placeholder="Suchen"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
 
-      <div role="tablist" aria-label="Status" className="relative mb-4 grid grid-cols-4 rounded-xl bg-felt-950/60 p-1 text-sm ring-1 ring-white/[0.06]">
-        <span
-          aria-hidden="true"
-          className="absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/4)] rounded-lg bg-felt-700 shadow-[var(--shadow-lift)] transition-transform duration-300 ease-[var(--ease-out-expo)]"
-          style={{ transform: `translateX(${statusIndex * 100}%)` }}
-        />
-        {statusKeys.map((s) => (
-          <button
-            key={s}
-            type="button"
-            role="tab"
-            aria-selected={status === s}
-            onClick={() => setStatus(s)}
-            className={`relative min-h-11 rounded-lg py-2 font-medium transition-colors ${status === s ? 'text-cream-50' : 'text-cream-400 hover:text-cream-100'}`}
-          >
-            {STATUS_LABELS[s]}
-          </button>
-        ))}
-      </div>
+        <div role="tablist" aria-label="Status" className="relative mb-4 grid grid-cols-4 rounded-xl lg:hidden bg-felt-950/60 p-1 text-sm ring-1 ring-white/[0.06]">
+          <span
+            aria-hidden="true"
+            className="absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/4)] rounded-lg bg-felt-700 shadow-[var(--shadow-lift)] transition-transform duration-300 ease-[var(--ease-out-expo)]"
+            style={{ transform: `translateX(${statusIndex * 100}%)` }}
+          />
+          {statusKeys.map((s) => (
+            <button
+              key={s}
+              type="button"
+              role="tab"
+              aria-selected={status === s}
+              onClick={() => setStatus(s)}
+              className={`relative min-h-11 rounded-lg py-2 font-medium transition-colors ${status === s ? 'text-cream-50' : 'text-cream-400 hover:text-cream-100'}`}
+            >
+              {STATUS_LABELS[s]}
+            </button>
+          ))}
+        </div>
 
-      <div className={`-mx-4 mb-6 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] ${questions ? '' : 'invisible'}`}>
-        <Chip active={categoryFilter === 'all'} onClick={() => setCategoryFilter('all')}>
-          Alle <Count n={total} />
-        </Chip>
-        {categories.filter((c) => (counts.get(c.id) ?? 0) > 0 || categoryFilter === c.id).map((c) => (
-          <Chip key={c.id} active={categoryFilter === c.id} onClick={() => setCategoryFilter(c.id)}>
-            <span className="size-2 rounded-full" style={{ background: c.color }} />
-            {c.name} <Count n={counts.get(c.id) ?? 0} />
+        <div className={`-mx-4 mb-6 flex min-w-0 gap-2 overflow-x-auto px-4 pb-1 lg:m-0 lg:p-0 [scrollbar-width:none] ${questions ? '' : 'invisible'}`}>
+          <Chip active={categoryFilter === 'all'} onClick={() => setCategoryFilter('all')}>
+            Alle <Count n={total} />
           </Chip>
-        ))}
-        {(counts.get('none') ?? 0) > 0 && (
-          <Chip active={categoryFilter === 'none'} onClick={() => setCategoryFilter('none')}>
-            ohne Kategorie <Count n={counts.get('none') ?? 0} />
-          </Chip>
-        )}
+          {categories.filter((c) => (counts.get(c.id) ?? 0) > 0 || categoryFilter === c.id).map((c) => (
+            <Chip key={c.id} active={categoryFilter === c.id} onClick={() => setCategoryFilter(c.id)}>
+              <span className="size-2 rounded-full" style={{ background: c.color }} />
+              {c.name} <Count n={counts.get(c.id) ?? 0} />
+            </Chip>
+          ))}
+          {(counts.get('none') ?? 0) > 0 && (
+            <Chip active={categoryFilter === 'none'} onClick={() => setCategoryFilter('none')}>
+              ohne Kategorie <Count n={counts.get('none') ?? 0} />
+            </Chip>
+          )}
+        </div>
       </div>
 
       {(unsorted.length > 0 || sorting) && (
@@ -293,7 +355,7 @@ export function Library() {
         </div>
       )}
 
-      {status === 'draft' && completeDrafts.length > 0 && (
+      {statusFilter === 'draft' && completeDrafts.length > 0 && (
         <div className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-ok/30 bg-ok/[0.07] px-4 py-3">
           <p className="text-sm text-cream-100">
             {completeDrafts.length} {completeDrafts.length === 1 ? 'Entwurf ist' : 'Entwürfe sind'} vollständig
@@ -320,52 +382,92 @@ export function Library() {
           </Link>
         </div>
       )}
-      {questions && questions.length > 0 && filtered.length === 0 && <p className="py-8 text-center text-cream-400">Keine Fragen für diesen Filter.</p>}
+      {!wide && questions && questions.length > 0 && filtered.length === 0 && <p className="py-8 text-center text-cream-400">Keine Fragen für diesen Filter.</p>}
 
-      <ul className="-mx-4 flex flex-col gap-2.5 overflow-x-clip px-4 pb-28">
-        {filtered.map((q, i) => {
-          const cat = q.category_id ? byId.get(q.category_id) : undefined
-          const missing = missingForReady(toInput(q))
-          const heldBack = q.status === 'draft' && missing.length === 0
-          return (
-            <li key={q.id} className="animate-enter" style={{ animationDelay: `${Math.min(i * 35, 280)}ms` }}>
-              <SwipeRow
-                left={{ icon: 'trash', label: 'Löschen', tone: 'danger', onTrigger: () => setDeleting(q) }}
-                right={
-                  q.status === 'ready'
-                    ? { icon: 'eyeOff', label: 'Zurückhalten', tone: 'gold', onTrigger: () => void changeStatus(q.id, 'ready', 'draft') }
-                    : heldBack
-                      ? { icon: 'eye', label: 'Freigeben', tone: 'gold', onTrigger: () => void changeStatus(q.id, 'draft', 'ready') }
-                      : { icon: 'pencil', label: 'Unvollständig', tone: 'gold' }
-                }
-              >
-                <Link to={`/frage/${q.id}`} draggable={false} className="card relative flex flex-col gap-2 overflow-hidden px-4 py-3.5">
-                  <div className="flex items-start justify-between gap-4">
-                    <span className="font-display text-[1.2rem] leading-snug font-extrabold text-cream-50">{q.title || 'Ohne Überschrift'}</span>
-                    {q.answer != null && (
-                      <span className="shrink-0 pt-0.5 font-display text-[1.05rem] font-extrabold text-gold-200 tabular-nums">{formatAnswer(q)}</span>
-                    )}
-                  </div>
-                  <p className="line-clamp-2 text-sm leading-relaxed text-cream-300">{q.question}</p>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    <CategoryBadge category={cat} />
-                    {q.status === 'draft' && <Tag>{heldBack ? 'zurückgehalten' : 'Entwurf'}</Tag>}
-                    {q.status === 'ready' && !q.played_at && <Tag tone="gold">spielbereit</Tag>}
-                    {q.played_at && <Tag>gespielt</Tag>}
-                    <Progress missing={missing} />
-                  </div>
-                </Link>
-              </SwipeRow>
-            </li>
+      <div className="lg:flex lg:min-h-0 lg:flex-1 lg:gap-4">
+        {wide ? (
+          !!questions?.length && (
+            <Board
+              questions={filtered}
+              categories={byId}
+              selectedId={selectedId}
+              onDelete={setDeleting}
+              onSetStatus={(q, to) => void changeStatus(q.id, q.status, to)}
+            />
           )
-        })}
-      </ul>
+        ) : (
+          <ul className="-mx-4 flex flex-col gap-2.5 overflow-x-clip px-4 pb-28">
+            {filtered.map((q, i) => {
+              const cat = q.category_id ? byId.get(q.category_id) : undefined
+              const missing = missingForReady(toInput(q))
+              const heldBack = isHeldBack(q)
+              return (
+                <li key={q.id} className="animate-enter" style={{ animationDelay: `${Math.min(i * 35, 280)}ms` }}>
+                  <SwipeRow
+                    left={{ icon: 'trash', label: 'Löschen', tone: 'danger', onTrigger: () => setDeleting(q) }}
+                    right={
+                      q.status === 'ready'
+                        ? { icon: 'eyeOff', label: 'Zurückhalten', tone: 'gold', onTrigger: () => void changeStatus(q.id, 'ready', 'draft') }
+                        : heldBack
+                          ? { icon: 'eye', label: 'Freigeben', tone: 'gold', onTrigger: () => void changeStatus(q.id, 'draft', 'ready') }
+                          : { icon: 'pencil', label: 'Unvollständig', tone: 'gold' }
+                    }
+                  >
+                    <Link to={`/frage/${q.id}`} draggable={false} className="card relative flex flex-col gap-2 overflow-hidden px-4 py-3.5">
+                      <div className="flex items-start justify-between gap-4">
+                        <span className="font-display text-[1.2rem] leading-snug font-extrabold text-cream-50">{q.title || 'Ohne Überschrift'}</span>
+                        {q.answer != null && (
+                          <span className="shrink-0 pt-0.5 font-display text-[1.05rem] font-extrabold text-gold-200 tabular-nums">{formatAnswer(q)}</span>
+                        )}
+                      </div>
+                      <p className="line-clamp-2 text-sm leading-relaxed text-cream-300">{q.question}</p>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <CategoryBadge category={cat} />
+                        {q.status === 'draft' && <Tag>{heldBack ? 'zurückgehalten' : 'Entwurf'}</Tag>}
+                        {q.status === 'ready' && !q.played_at && <Tag tone="gold">spielbereit</Tag>}
+                        {q.played_at && <Tag>gespielt</Tag>}
+                        <Progress missing={missing} />
+                      </div>
+                    </Link>
+                  </SwipeRow>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        {/* Wird das Fenster schmal gezogen, liegt der Bereich über der Liste – die Eingaben bleiben erhalten */}
+        {selected && (
+          <aside
+            aria-label="Frage bearbeiten"
+            className="animate-enter fixed inset-0 z-30 flex flex-col bg-felt-900 lg:static lg:z-auto lg:w-[28rem] lg:shrink-0 lg:overflow-hidden lg:rounded-2xl lg:border lg:border-white/10 lg:bg-felt-900/80 xl:w-[32rem]"
+          >
+            <Suspense fallback={<p className="p-5 text-cream-400">Lädt …</p>}>
+              <QuestionEditor
+                key={selected.id}
+                panel={{
+                  id: selected.id,
+                  status: selected.status,
+                  onSaved: questionSaved,
+                  onDeleted: questionDeleted,
+                  onDirty,
+                  onClose: closePanel,
+                  onNext:
+                    nextUnfinished && nextUnfinished.id !== selected.id
+                      ? () => navigate(`/bibliothek?frage=${nextUnfinished.id}`, { replace: true })
+                      : undefined,
+                }}
+              />
+            </Suspense>
+          </aside>
+        )}
+      </div>
 
       <Fixed>
         <Link
           to="/erfassen"
           aria-label="Neue Frage"
-          className="group fixed right-[max(1.25rem,calc((100vw-36rem)/2+1rem))] bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 block size-[4.5rem] rounded-full transition-transform duration-150 active:scale-95"
+          className={`group fixed lg:hidden right-[max(1.25rem,calc((100vw-36rem)/2+1rem))] bottom-[max(1.25rem,env(safe-area-inset-bottom))] ${selected ? 'hidden' : 'block'} z-20 size-[4.5rem] rounded-full transition-transform duration-150 active:scale-95`}
         >
           <ChipMark
             symbol="plus"
@@ -375,7 +477,7 @@ export function Library() {
         {toast && (
           <div
             role="status"
-            className="animate-enter fixed right-[calc(max(1.25rem,(100vw-36rem)/2+1rem)+5.25rem)] bottom-[max(1.75rem,calc(env(safe-area-inset-bottom)+0.5rem))] left-[max(1rem,calc((100vw-36rem)/2+1rem))] z-20 flex min-h-14 items-center justify-between gap-2 rounded-2xl border border-white/10 bg-felt-800 py-1 pr-1.5 pl-4 text-sm text-cream-100 shadow-[0_12px_30px_-8px_rgb(0_0_0/0.8)]"
+            className="animate-enter fixed right-[calc(max(1.25rem,(100vw-36rem)/2+1rem)+5.25rem)] bottom-[max(1.75rem,calc(env(safe-area-inset-bottom)+0.5rem))] left-[max(1rem,calc((100vw-36rem)/2+1rem))] z-40 flex min-h-14 items-center justify-between gap-2 rounded-2xl border border-white/10 bg-felt-800 lg:right-auto lg:left-8 lg:min-w-72 py-1 pr-1.5 pl-4 text-sm text-cream-100 shadow-[0_12px_30px_-8px_rgb(0_0_0/0.8)]"
           >
             <span>{toast.text}</span>
             {toast.undo && (
@@ -397,6 +499,18 @@ export function Library() {
       >
         {deleting && <>„{deleting.title || 'Ohne Überschrift'}“ wird endgültig gelöscht.</>}
       </ConfirmDialog>
+
+      <ConfirmDialog
+        open={blocker.state === 'blocked'}
+        danger
+        title="Änderungen verwerfen?"
+        confirmLabel="Verwerfen"
+        cancelLabel="Weiter bearbeiten"
+        onConfirm={() => blocker.proceed?.()}
+        onCancel={() => blocker.reset?.()}
+      >
+        Die letzten Änderungen an dieser Frage sind noch nicht gespeichert.
+      </ConfirmDialog>
     </Shell>
   )
 }
@@ -413,46 +527,5 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
     >
       {children}
     </button>
-  )
-}
-
-function Count({ n }: { n: number }) {
-  return <span className="text-xs text-cream-400 tabular-nums">{n}</span>
-}
-
-// Gleiche Symbole wie die Schritte im Frage-Editor; Schlüssel wie in missingForReady
-const PARTS: { icon: IconName; key: string; label: string }[] = [
-  { icon: 'club', key: 'Hinweis 1', label: 'Hinweis 1' },
-  { icon: 'diamond', key: 'Hinweis 2', label: 'Hinweis 2' },
-  { icon: 'spade', key: 'Lösung als Zahl', label: 'Lösung' },
-]
-
-/** Kartensymbole für Hinweis 1, Hinweis 2 und Lösung: gefüllt = vorhanden, blasser Umriss = fehlt */
-function Progress({ missing }: { missing: string[] }) {
-  const open = PARTS.filter((p) => missing.includes(p.key)).map((p) => p.label)
-  const text = open.length ? `Es fehlt: ${open.join(', ')}` : 'Hinweise und Lösung vollständig'
-  return (
-    <span role="img" aria-label={text} title={text} className="ml-auto flex items-center gap-1">
-      {PARTS.map((p) => (
-        <Icon
-          key={p.key}
-          name={p.icon}
-          weight={missing.includes(p.key) ? 'regular' : 'fill'}
-          className={`size-[1.15rem] ${missing.includes(p.key) ? 'text-cream-400/60' : 'text-gold-300'}`}
-        />
-      ))}
-    </span>
-  )
-}
-
-function Tag({ children, tone }: { children: React.ReactNode; tone?: 'gold' }) {
-  return (
-    <span
-      className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-        tone === 'gold' ? 'bg-gold-400/15 text-gold-200' : 'bg-felt-950/70 text-cream-400'
-      }`}
-    >
-      {children}
-    </span>
   )
 }
