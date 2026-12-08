@@ -390,7 +390,8 @@ export function Library() {
             <Board
               questions={filtered}
               categories={byId}
-              selectedId={selected?.id ?? null}
+              selected={selected ?? null}
+              searching={search.trim() !== ''}
               onDelete={setDeleting}
               onSetStatus={(q, to) => void changeStatus(q.id, q.status, to)}
             />

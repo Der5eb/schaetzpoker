@@ -15,54 +15,42 @@ const COLUMNS: { key: ColumnKey; title: string; empty: string }[] = [
   { key: 'played', title: 'Gespielt', empty: 'Noch nichts gespielt' },
 ]
 
-// Beim Bearbeiten zählt nur, was noch zu tun ist – der Rest macht Platz
-const CLOSED_WHILE_EDITING: ColumnKey[] = ['held', 'ready', 'played']
-
-const CLOSED_KEY = 'schaetzpoker:spalten-zu'
-
-function loadClosed(): ColumnKey[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? '[]')
-    return Array.isArray(saved) ? saved : []
-  } catch {
-    return []
-  }
+/** Standard: nur „In Arbeit“ ist offen – und die Spalte der Frage, die gerade bearbeitet wird */
+function closedByDefault(selected: Question | null): ColumnKey[] {
+  const own = selected && columnOf(selected)
+  return (['held', 'ready', 'played'] as const).filter((key) => key !== own)
 }
 
 interface Props {
   questions: Question[]
   categories: Map<string, Category>
-  selectedId: string | null
+  /** Frage, die gerade bearbeitet wird */
+  selected: Question | null
+  /** Es wird gesucht: Treffer sollen in keiner zugeklappten Spalte verschwinden */
+  searching: boolean
   onDelete: (q: Question) => void
   onSetStatus: (q: Question, status: QuestionStatus) => void
 }
 
 /** Desktop-Ansicht der Bibliothek: eine Spalte je Stand der Frage. */
-export function Board({ questions, categories, selectedId, onDelete, onSetStatus }: Props) {
+export function Board({ questions, categories, selected, searching, onDelete, onSetStatus }: Props) {
   const columns = toColumns(questions)
   const [dragged, setDragged] = useState<Question | null>(null)
   const [over, setOver] = useState<ColumnKey | null>(null)
 
-  // Eingeklappte Spalten: in der Übersicht gemerkt, beim Bearbeiten jedes Mal wieder der Standard
-  const editing = selectedId != null
-  const [wasEditing, setWasEditing] = useState(editing)
-  const [overviewClosed, setOverviewClosed] = useState(loadClosed)
-  const [editingClosed, setEditingClosed] = useState(CLOSED_WHILE_EDITING)
-  if (editing !== wasEditing) {
-    setWasEditing(editing)
-    setEditingClosed(CLOSED_WHILE_EDITING)
+  const selectedId = selected?.id ?? null
+  const editing = selected != null
+  const [closedKeys, setClosedKeys] = useState<ColumnKey[]>(() => (searching ? [] : closedByDefault(selected)))
+  const [was, setWas] = useState({ editing, searching })
+  if (was.editing !== editing || was.searching !== searching) {
+    setWas({ editing, searching })
+    if (searching && !was.searching) setClosedKeys([])
+    // Nach dem Bearbeiten bleibt alles, wie es ist – sonst wäre die Spalte weg, aus der man gerade kam
+    else if (was.searching !== searching || editing) setClosedKeys(closedByDefault(selected))
   }
-  const closedKeys = editing ? editingClosed : overviewClosed
 
   function toggle(key: ColumnKey) {
-    const next = closedKeys.includes(key) ? closedKeys.filter((k) => k !== key) : [...closedKeys, key]
-    if (editing) return setEditingClosed(next)
-    setOverviewClosed(next)
-    try {
-      localStorage.setItem(CLOSED_KEY, JSON.stringify(next))
-    } catch {
-      /* dann eben nicht gemerkt */
-    }
+    setClosedKeys((keys) => (keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]))
   }
 
   // Nur vollständige, ungespielte Fragen wandern – zwischen „Zurückgehalten“ und „Spielbereit“
