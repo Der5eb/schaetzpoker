@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { CategoryBadge } from '../components/CategoryBadge'
 import { ChipMark } from '../components/ChipMark'
-import { Icon } from '../components/Icon'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { Icon, type IconName } from '../components/Icon'
 import { Fixed, Shell } from '../components/Shell'
-import { ensureCategory, fetchCategories, fetchQuestions, missingForReady, suggestMeta, toInput, updateQuestion } from '../lib/data'
+import { SwipeRow } from '../components/SwipeRow'
+import { deleteQuestion, ensureCategory, fetchCategories, fetchQuestions, missingForReady, suggestMeta, toInput, updateQuestion } from '../lib/data'
 import { fallbackTitle, formatAnswer } from '../lib/format'
-import type { Category, Question } from '../lib/types'
+import type { Category, Question, QuestionStatus } from '../lib/types'
 
 type StatusFilter = 'all' | 'draft' | 'open' | 'played'
 
@@ -120,6 +122,48 @@ export function Library() {
     }
     setQuestions((qs) => qs?.map((q) => updated.get(q.id) ?? q) ?? null)
     setReleasing(false)
+  }
+
+  // Wischen: nach rechts zurückhalten/freigeben, nach links löschen
+  const [toast, setToast] = useState<{ text: string; undo?: () => void } | null>(null)
+  const [deleting, setDeleting] = useState<Question | null>(null)
+
+  useEffect(() => {
+    if (!toast) return
+    const t = window.setTimeout(() => setToast(null), 5000)
+    return () => window.clearTimeout(t)
+  }, [toast])
+
+  function patchStatus(id: string, status: QuestionStatus) {
+    setQuestions((qs) => qs?.map((q) => (q.id === id ? { ...q, status } : q)) ?? null)
+  }
+
+  async function changeStatus(id: string, from: QuestionStatus, to: QuestionStatus, undoable = true) {
+    patchStatus(id, to)
+    setToast(
+      undoable
+        ? { text: to === 'draft' ? 'Zurückgehalten' : 'Spielbereit', undo: () => void changeStatus(id, to, from, false) }
+        : null,
+    )
+    try {
+      await updateQuestion(id, { status: to })
+    } catch (e) {
+      console.error(e)
+      patchStatus(id, from)
+      setToast({ text: 'Hat nicht geklappt – bitte nochmal versuchen.' })
+    }
+  }
+
+  async function removeQuestion(q: Question) {
+    setDeleting(null)
+    try {
+      await deleteQuestion(q)
+      setQuestions((qs) => qs?.filter((x) => x.id !== q.id) ?? null)
+      setToast({ text: 'Frage gelöscht' })
+    } catch (e) {
+      console.error(e)
+      setToast({ text: 'Löschen fehlgeschlagen.' })
+    }
   }
 
   // Fragen, bei denen die KI beim Speichern nicht erreichbar war
@@ -278,26 +322,40 @@ export function Library() {
       )}
       {questions && questions.length > 0 && filtered.length === 0 && <p className="py-8 text-center text-cream-400">Keine Fragen für diesen Filter.</p>}
 
-      <ul className="flex flex-col gap-2.5 pb-28">
+      <ul className="-mx-4 flex flex-col gap-2.5 overflow-x-clip px-4 pb-28">
         {filtered.map((q, i) => {
           const cat = q.category_id ? byId.get(q.category_id) : undefined
+          const missing = missingForReady(toInput(q))
+          const heldBack = q.status === 'draft' && missing.length === 0
           return (
             <li key={q.id} className="animate-enter" style={{ animationDelay: `${Math.min(i * 35, 280)}ms` }}>
-              <Link to={`/frage/${q.id}`} className="card relative flex flex-col gap-2 overflow-hidden px-4 py-3.5">
-                <div className="flex items-start justify-between gap-4">
-                  <span className="font-display text-[1.2rem] leading-snug font-extrabold text-cream-50">{q.title || 'Ohne Überschrift'}</span>
-                  {q.answer != null && (
-                    <span className="shrink-0 pt-0.5 font-display text-[1.05rem] font-extrabold text-gold-200 tabular-nums">{formatAnswer(q)}</span>
-                  )}
-                </div>
-                <p className="line-clamp-2 text-sm leading-relaxed text-cream-300">{q.question}</p>
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <CategoryBadge category={cat} />
-                  {q.status === 'draft' && <Tag>Entwurf</Tag>}
-                  {q.status === 'ready' && !q.played_at && <Tag tone="gold">spielbereit</Tag>}
-                  {q.played_at && <Tag>gespielt</Tag>}
-                </div>
-              </Link>
+              <SwipeRow
+                left={{ icon: 'trash', label: 'Löschen', tone: 'danger', onTrigger: () => setDeleting(q) }}
+                right={
+                  q.status === 'ready'
+                    ? { icon: 'eyeOff', label: 'Zurückhalten', tone: 'gold', onTrigger: () => void changeStatus(q.id, 'ready', 'draft') }
+                    : heldBack
+                      ? { icon: 'eye', label: 'Freigeben', tone: 'gold', onTrigger: () => void changeStatus(q.id, 'draft', 'ready') }
+                      : { icon: 'pencil', label: 'Unvollständig', tone: 'gold' }
+                }
+              >
+                <Link to={`/frage/${q.id}`} draggable={false} className="card relative flex flex-col gap-2 overflow-hidden px-4 py-3.5">
+                  <div className="flex items-start justify-between gap-4">
+                    <span className="font-display text-[1.2rem] leading-snug font-extrabold text-cream-50">{q.title || 'Ohne Überschrift'}</span>
+                    {q.answer != null && (
+                      <span className="shrink-0 pt-0.5 font-display text-[1.05rem] font-extrabold text-gold-200 tabular-nums">{formatAnswer(q)}</span>
+                    )}
+                  </div>
+                  <p className="line-clamp-2 text-sm leading-relaxed text-cream-300">{q.question}</p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <CategoryBadge category={cat} />
+                    {q.status === 'draft' && <Tag>{heldBack ? 'zurückgehalten' : 'Entwurf'}</Tag>}
+                    {q.status === 'ready' && !q.played_at && <Tag tone="gold">spielbereit</Tag>}
+                    {q.played_at && <Tag>gespielt</Tag>}
+                    <Progress missing={missing} />
+                  </div>
+                </Link>
+              </SwipeRow>
             </li>
           )
         })}
@@ -314,7 +372,31 @@ export function Library() {
             className="size-full drop-shadow-[0_12px_18px_rgba(0,0,0,0.75)] transition-transform duration-500 ease-[var(--ease-out-expo)] group-hover:rotate-[30deg]"
           />
         </Link>
+        {toast && (
+          <div
+            role="status"
+            className="animate-enter fixed right-[calc(max(1.25rem,(100vw-36rem)/2+1rem)+5.25rem)] bottom-[max(1.75rem,calc(env(safe-area-inset-bottom)+0.5rem))] left-[max(1rem,calc((100vw-36rem)/2+1rem))] z-20 flex min-h-14 items-center justify-between gap-2 rounded-2xl border border-white/10 bg-felt-800 py-1 pr-1.5 pl-4 text-sm text-cream-100 shadow-[0_12px_30px_-8px_rgb(0_0_0/0.8)]"
+          >
+            <span>{toast.text}</span>
+            {toast.undo && (
+              <button type="button" className="min-h-11 shrink-0 rounded-xl px-2.5 font-semibold text-gold-200 hover:bg-white/5" onClick={toast.undo}>
+                Rückgängig
+              </button>
+            )}
+          </div>
+        )}
       </Fixed>
+
+      <ConfirmDialog
+        open={!!deleting}
+        danger
+        title="Frage löschen?"
+        confirmLabel="Löschen"
+        onConfirm={() => deleting && void removeQuestion(deleting)}
+        onCancel={() => setDeleting(null)}
+      >
+        {deleting && <>„{deleting.title || 'Ohne Überschrift'}“ wird endgültig gelöscht.</>}
+      </ConfirmDialog>
     </Shell>
   )
 }
@@ -336,6 +418,31 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
 
 function Count({ n }: { n: number }) {
   return <span className="text-xs text-cream-400 tabular-nums">{n}</span>
+}
+
+// Gleiche Symbole wie die Schritte im Frage-Editor; Schlüssel wie in missingForReady
+const PARTS: { icon: IconName; key: string; label: string }[] = [
+  { icon: 'club', key: 'Hinweis 1', label: 'Hinweis 1' },
+  { icon: 'diamond', key: 'Hinweis 2', label: 'Hinweis 2' },
+  { icon: 'spade', key: 'Lösung als Zahl', label: 'Lösung' },
+]
+
+/** Kartensymbole für Hinweis 1, Hinweis 2 und Lösung: gefüllt = vorhanden, blasser Umriss = fehlt */
+function Progress({ missing }: { missing: string[] }) {
+  const open = PARTS.filter((p) => missing.includes(p.key)).map((p) => p.label)
+  const text = open.length ? `Es fehlt: ${open.join(', ')}` : 'Hinweise und Lösung vollständig'
+  return (
+    <span role="img" aria-label={text} title={text} className="ml-auto flex items-center gap-1">
+      {PARTS.map((p) => (
+        <Icon
+          key={p.key}
+          name={p.icon}
+          weight={missing.includes(p.key) ? 'regular' : 'fill'}
+          className={`size-[1.15rem] ${missing.includes(p.key) ? 'text-cream-400/60' : 'text-gold-300'}`}
+        />
+      ))}
+    </span>
+  )
 }
 
 function Tag({ children, tone }: { children: React.ReactNode; tone?: 'gold' }) {
