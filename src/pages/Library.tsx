@@ -390,7 +390,7 @@ export function Library() {
             <Board
               questions={filtered}
               categories={byId}
-              selectedId={selectedId}
+              selectedId={selected?.id ?? null}
               onDelete={setDeleting}
               onSetStatus={(q, to) => void changeStatus(q.id, q.status, to)}
             />
@@ -440,7 +440,7 @@ export function Library() {
         {selected && (
           <aside
             aria-label="Frage bearbeiten"
-            className="animate-enter fixed inset-0 z-30 flex flex-col bg-felt-900 lg:static lg:z-auto lg:w-[28rem] lg:shrink-0 lg:overflow-hidden lg:rounded-2xl lg:border lg:border-white/10 lg:bg-felt-900/80 xl:w-[32rem]"
+            className="animate-enter fixed inset-0 z-30 flex flex-col bg-felt-900 lg:static lg:z-auto lg:w-[28rem] lg:shrink-0 xl:w-[36rem] 2xl:w-[42rem] lg:overflow-hidden lg:rounded-2xl lg:border lg:border-white/10 lg:bg-felt-900/80"
           >
             <Suspense fallback={<p className="p-5 text-cream-400">Lädt …</p>}>
               <QuestionEditor
