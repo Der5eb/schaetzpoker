@@ -423,7 +423,7 @@ export function QuestionEditor({ panel }: { panel?: EditorPanel }) {
                   <Icon name={holdBack ? 'eyeOff' : 'check'} weight="bold" className="size-4" />
                   {holdBack ? 'Zurückgehalten – erscheint nicht am Spielabend' : 'Vollständig – wird beim Speichern spielbereit'}
                 </p>
-                <label className="flex cursor-pointer items-center gap-3.5 rounded-2xl border border-white/10 bg-felt-950/40 px-4 py-3.5">
+                <label className="relative flex cursor-pointer items-center gap-3.5 rounded-2xl border border-white/10 bg-felt-950/40 px-4 py-3.5">
                   <input type="checkbox" className="peer sr-only" checked={holdBack} onChange={(e) => setHoldBack(e.target.checked)} />
                   <span
                     aria-hidden="true"
@@ -472,7 +472,7 @@ export function QuestionEditor({ panel }: { panel?: EditorPanel }) {
     return (
       <PanelFrame title={original?.title || 'Frage bearbeiten'} onClose={panel.onClose}>
         {/* Während des Speicherns gesperrt, damit nichts Getipptes überschrieben wird */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5" inert={saving}>
+        <div className="relative min-h-0 flex-1 overflow-y-auto px-5 py-5" inert={saving}>
           {fields}
         </div>
         <footer className="flex shrink-0 flex-col gap-2 border-t border-white/[0.07] px-5 py-3.5">
