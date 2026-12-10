@@ -17,13 +17,25 @@ import { useWide } from '../lib/useWide'
 // Nur am Desktop gebraucht (Bearbeiten neben den Spalten) – das Handy lädt ihn hier nicht mit
 const QuestionEditor = lazy(() => import('./QuestionEditor').then((m) => ({ default: m.QuestionEditor })))
 
-type StatusFilter = 'all' | 'draft' | 'open' | 'played'
+// 'incomplete' und 'held' sind Unterfilter von „Entwürfe“
+type StatusFilter = 'all' | 'draft' | 'incomplete' | 'held' | 'open' | 'played'
+type StatusTab = 'all' | 'draft' | 'open' | 'played'
 
-const STATUS_LABELS: Record<StatusFilter, string> = {
+const STATUS_LABELS: Record<StatusTab, string> = {
   all: 'Alle',
   open: 'Spielbereit',
   draft: 'Entwürfe',
   played: 'Gespielt',
+}
+
+const DRAFT_LABELS: Record<'draft' | 'incomplete' | 'held', string> = {
+  draft: 'Alle Entwürfe',
+  incomplete: 'Nicht vollständig',
+  held: 'Zurückgehalten',
+}
+
+function tabOf(s: StatusFilter): StatusTab {
+  return s === 'incomplete' || s === 'held' ? 'draft' : s
 }
 
 const FILTER_KEY = 'schaetzpoker:bibliothek-filter'
@@ -38,6 +50,8 @@ function loadFilter(): { status: StatusFilter; category: string } {
 
 function matchesStatus(q: Question, s: StatusFilter) {
   if (s === 'draft') return q.status === 'draft'
+  if (s === 'incomplete') return q.status === 'draft' && !isHeldBack(q)
+  if (s === 'held') return isHeldBack(q)
   if (s === 'open') return q.status === 'ready' && !q.played_at
   if (s === 'played') return !!q.played_at
   return true
@@ -94,16 +108,18 @@ export function Library() {
 
   const byId = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories])
 
-  const filtered = useMemo(() => {
+  // Kategorie und Suche – ohne Status, damit die Unterfilter von „Entwürfe“ ihre Anzahl zeigen können
+  const matching = useMemo(() => {
     const term = search.trim().toLocaleLowerCase('de')
     return (questions ?? []).filter((q) => {
-      if (!matchesStatus(q, statusFilter)) return false
       if (categoryFilter === 'none' && q.category_id) return false
       if (categoryFilter !== 'all' && categoryFilter !== 'none' && q.category_id !== categoryFilter) return false
       if (term && !`${q.title} ${q.question}`.toLocaleLowerCase('de').includes(term)) return false
       return true
     })
-  }, [questions, statusFilter, categoryFilter, search])
+  }, [questions, categoryFilter, search])
+
+  const filtered = useMemo(() => matching.filter((q) => matchesStatus(q, statusFilter)), [matching, statusFilter])
 
   const counts = useMemo(() => {
     const m = new Map<string, number>()
@@ -252,8 +268,8 @@ export function Library() {
     setSorting(failed ? { running: false, done, failed, total } : null)
   }
 
-  const statusKeys = Object.keys(STATUS_LABELS) as StatusFilter[]
-  const statusIndex = statusKeys.indexOf(status)
+  const statusKeys = Object.keys(STATUS_LABELS) as StatusTab[]
+  const statusIndex = statusKeys.indexOf(tabOf(status))
 
   return (
     <Shell
@@ -311,14 +327,26 @@ export function Library() {
               key={s}
               type="button"
               role="tab"
-              aria-selected={status === s}
+              aria-selected={tabOf(status) === s}
               onClick={() => setStatus(s)}
-              className={`relative min-h-11 rounded-lg py-2 font-medium transition-colors ${status === s ? 'text-cream-50' : 'text-cream-400 hover:text-cream-100'}`}
+              className={`relative min-h-11 rounded-lg py-2 font-medium transition-colors ${tabOf(status) === s ? 'text-cream-50' : 'text-cream-400 hover:text-cream-100'}`}
             >
               {STATUS_LABELS[s]}
             </button>
           ))}
         </div>
+
+        {tabOf(statusFilter) === 'draft' && questions && (
+          <div role="group" aria-label="Entwürfe" className="-mx-4 mb-3 flex min-w-0 gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+            {(Object.keys(DRAFT_LABELS) as (keyof typeof DRAFT_LABELS)[]).map((s) => (
+              <Chip key={s} active={status === s} onClick={() => setStatus(s)}>
+                {s === 'incomplete' && <Icon name="pencil" className="size-3.5 text-gold-300" />}
+                {s === 'held' && <Icon name="eyeOff" className="size-3.5 text-gold-300" />}
+                {DRAFT_LABELS[s]} <Count n={matching.filter((q) => matchesStatus(q, s)).length} />
+              </Chip>
+            ))}
+          </div>
+        )}
 
         <div className={`-mx-4 mb-6 flex min-w-0 gap-2 overflow-x-auto px-4 pb-1 lg:m-0 lg:p-0 [scrollbar-width:none] ${questions ? '' : 'invisible'}`}>
           <Chip active={categoryFilter === 'all'} onClick={() => setCategoryFilter('all')}>
@@ -355,7 +383,7 @@ export function Library() {
         </div>
       )}
 
-      {statusFilter === 'draft' && completeDrafts.length > 0 && (
+      {(statusFilter === 'draft' || statusFilter === 'held') && completeDrafts.length > 0 && (
         <div className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-ok/30 bg-ok/[0.07] px-4 py-3">
           <p className="text-sm text-cream-100">
             {completeDrafts.length} {completeDrafts.length === 1 ? 'Entwurf ist' : 'Entwürfe sind'} vollständig
